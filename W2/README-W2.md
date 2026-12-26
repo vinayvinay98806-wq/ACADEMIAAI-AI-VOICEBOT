@@ -1,10 +1,10 @@
-# AcademiaAI AI Voice Co-Pilot: Workstream W2 (Speech-to-Text) - Week 2
+# AcademiaAI AI Voice Co-Pilot: Workstream W2 (Speech-to-Text) - Week 3
 
-> **Status:** Week 2 Implementation Complete (Orchestration, Reliability & Integration)  
+> **Status:** Week 3 Implementation Complete (Session-Aware Revisions, Cancellation, Fallback & Integration Adapters)
 > **Workstream:** W2 — Speech-to-Text (STT)  
 > **Environment:** Python 3.10+ (Tested on Python 3.12.10)  
 > **Validation:** Pydantic v2  
-> **Test Suite:** Built-in `unittest` & `pytest` compatible (108 Tests, 100% Passing)
+> **Test Suite:** Built-in `unittest` & `pytest` compatible (163 Tests, 100% Passing)
 
 ---
 
@@ -63,8 +63,9 @@ Continuous Consolidated Transcript & Structured Timeline
 .
 ├── pyproject.toml              # Build configuration and scripts
 ├── requirements.txt            # Dependency specification (pydantic>=2.0.0, numpy>=1.24.0)
-├── README-W2.md                # Complete Week 2 documentation
-├── demo.py                     # Standalone end-to-end demonstration script
+├── README-W2.md                # Complete Week 1–3 documentation
+├── demo.py                     # Standalone Week 2 end-to-end demonstration script
+├── demo_week3.py               # Offline Week 3 demonstration (audio events, fallback, W3 reasoning, sink)
 ├── src/
 │   ├── academiaai/             # Shared W1 audio contract definitions
 │   │   └── audio/
@@ -77,9 +78,14 @@ Continuous Consolidated Transcript & Structured Timeline
 │       ├── fake_transcriber.py # DeterministicFakeTranscriber (reproducible mock engine)
 │       ├── accumulator.py      # OrderedTranscriptAccumulator (ordering, deduplication)
 │       ├── preprocessing.py    # AudioPreprocessor & AudioPreprocessingConfig
-│       ├── reliability.py      # RetryConfig & execute_with_retry
-│       ├── exceptions.py       # STTError hierarchy and error normalization
-│       └── orchestrator.py     # STTOrchestrator & OrchestratorConfig
+│       ├── reliability.py      # RetryConfig, CancellationToken & execute_with_retry
+│       ├── exceptions.py       # STTError hierarchy, error normalization & sanitization
+│       ├── orchestrator.py     # STTOrchestrator & OrchestratorConfig
+│       ├── session_transcription.py # Week 3: SessionAwareTranscriptionManager & ConfidencePolicy
+│       ├── fallback.py         # Week 3: FallbackTranscriptionAdapter (lazy failover)
+│       ├── audio_events.py     # Week 3: AudioInputEvent & AudioEventTranscriptionPipeline
+│       ├── event_sink.py       # Week 3: InMemoryTranscriptEventSink & W5SessionEventSink
+│       └── w3_adapter.py       # Week 3: W3ReasoningAdapter
 └── tests/
     ├── __init__.py
     ├── fixtures/
@@ -92,7 +98,10 @@ Continuous Consolidated Transcript & Structured Timeline
     ├── test_preprocessing.py   # Week 2: Resampling, normalization, channel downmixing tests
     ├── test_reliability.py     # Week 2: Timeouts, exponential retries, error normalization tests
     ├── test_orchestrator.py    # Week 2: Orchestration, chunk flow, metadata preservation tests
-    └── test_integration.py     # Week 2: Complete end-to-end integration tests
+    ├── test_integration.py     # Week 2: Complete end-to-end integration tests
+    ├── test_session_transcription.py # Week 3 Stage 1: Session revisions & confidence tests
+    ├── test_week3_stage2.py    # Week 3 Stage 2: Cancellation, fallback & integration tests
+    └── test_week3_review_fixes.py # Week 3: Regression tests for code-review fixes
 ```
 
 ---
@@ -227,14 +236,20 @@ python -m unittest tests/test_reliability.py -v
 # Week 2 End-to-End Integration tests
 python -m unittest tests/test_integration.py -v
 
+# Week 3 Stage 1 tests
+python -m unittest tests/test_session_transcription.py -v
+
+# Week 3 Stage 2 & review-fix regression tests
+python -m unittest tests/test_week3_stage2.py tests/test_week3_review_fixes.py -v
+
 # Week 1 Regression tests
 python -m unittest tests/test_schemas.py tests/test_adapter.py tests/test_fake_transcriber.py tests/test_accumulator.py -v
 ```
 
 ### Test Suite Summary:
-* **Total Tests:** 108
+* **Total Tests:** 163
 * **Failures / Errors:** 0 (100% Passing)
-* **Execution Time:** ~1.3 seconds
+* **Execution Time:** < 1 second
 
 ---
 
@@ -352,13 +367,80 @@ manager.finalize_session(session_id)
 print(manager.get_transcript(session_id))
 ```
 
-Run the deterministic, offline Week 3 mock demonstration from `W2/`:
+Run the offline Week 3 end-to-end demonstration (W1 audio events, synthetic outage with deterministic mock fallback, W3 mock reasoning, and in-memory event sink) from `W2/`:
 
 ```powershell
 $env:PYTHONPATH = "src;."
 python demo_week3.py
 ```
 
-Week 3 Stage 1 does not perform acoustic speech detection or interrupt synchronous provider
-calls. It provides session-scoped transcription updates, revision/finalization semantics,
-and confidence review flags around the existing synchronous W2 pipeline.
+Stage 1 (`SessionAwareTranscriptionManager` / `ConfidencePolicy`) provides session-scoped transcription updates, revision/finalization semantics, and confidence review flags around the synchronous W2 pipeline; Stage 2 (Section 9) layers cooperative cancellation, fallback, audio-event ordering, and W3/W5 adapters on top.
+
+---
+
+## 9. Week 3 D17-D21: Cancellation and Integration Adapters
+
+`SessionAwareTranscriptionManager.cancel_session(session_id)` is idempotent and signals
+cancellation for only that session. It prevents subsequent chunks and retries, discards a
+provider result if cancellation was requested while that synchronous call was running, clears
+pending interim/provider buffers after the call returns, and preserves already finalized text.
+Synchronous Python provider calls cannot be forcibly interrupted; `cancel_session` returns
+the cancellation event promptly, but the worker thread and its cleanup may remain active until
+the provider call returns. This is cooperative cancellation, not forced termination.
+
+The manager wraps each primary adapter in `FallbackTranscriptionAdapter` by default.
+Transient network/service failures (`STTTransientError` / `STTTimeoutError`) or explicit
+quota exhaustion (`STTQuotaExceededError` and explicit error codes) switch that session
+lazily to its fallback adapter (without invoking the fallback on successful primary chunks);
+the fallback remains active until reset. When `OrchestratorConfig.retry_config` is explicitly
+configured, transient primary failures are retried with bounded backoff before switching to
+fallback; when omitted, failover occurs immediately on the first transient or quota error.
+Authentication, permission, input, and configuration errors never fall back. Emitted events
+carry `provider_fallback` (`"deterministic_mock"` for `DeterministicFakeTranscriber`, or the
+custom fallback adapter's `provider_name`) and a sanitized fallback reason.
+`FallbackTranscriptionAdapter` and `SessionAwareTranscriptionManager` sanitize provider error
+messages even when fallback is disabled; direct `STTOrchestrator` calls and
+`to_transcript_error_info()` retain diagnostic messages for debugging unless callers use
+`to_sanitized_transcript_error_info()`.
+
+Timeouts in `execute_with_retry` run the attempt in a daemon thread when `timeout_seconds` is
+set so timeouts return promptly without blocking on `ThreadPoolExecutor.shutdown(wait=True)`.
+When `timeout_seconds` is `None`, the operation runs directly on the calling thread without
+spawning a thread. Synchronous Python provider calls still cannot be forcibly terminated and
+run until return or process exit.
+
+`AudioInputEvent` wraps (but does not duplicate) W1's `AudioChunk` with `session_id` and
+`correlation_id`. `AudioEventTranscriptionPipeline` accepts this envelope or a mapping containing
+the existing W1 chunk fields. Per-session chunks are reordered within a bounded window
+(default 8 sequence positions), duplicate/late sequence IDs are suppressed, and a missing
+sequence is explicitly emitted as `AUDIO_SEQUENCE_GAP` when the window is exceeded or the
+session is finalized. Missing audio is never synthesized, and its transcript is never inferred.
+
+The optional `W3ReasoningAdapter` calls W3 only for finalized transcript events. It builds the
+existing `ReasoningRequest` using the session ID and transcript as `user_query`; callers inject
+W3's request model and engine, and may provide additional context through a separate W3
+integration layer. W4 has no transcript-to-`WorkflowPlan` contract, so W2 does not invent a
+workflow planner or bypass W4 approval gates.
+
+`W5SessionEventSink` adapts transcript updates to W5's existing generic `SessionEvent` and
+async session repository (`transcript.revision`, `transcript.finalized`, `transcript.error`,
+`transcript.cancelled`). The W5 application injects its `SessionEvent` factory and repository.
+Repository failures are normalized into sanitized `STTTimeoutError`, `STTTransientError`, or
+`STTPermanentError`, and both sinks use a bounded in-memory seen-event-ID cache (default
+`10_000`). Because W5's `InMemorySessionRepository.add_event()` does not deduplicate by
+`event_id`, sink deduplication is process-local. This persists events for the W5
+session-events REST endpoint; it does not create a websocket or push event bus. The included
+`InMemoryTranscriptEventSink` provides an idempotent offline sink. W6 currently consumes mock
+transcript data and has no live W2 event consumer, so frontend wiring remains an integration
+dependency.
+
+Run the end-to-end offline demonstration from `W2/`:
+
+```powershell
+$env:PYTHONPATH = "src;."
+python demo_week3.py
+```
+
+The demo uses deterministic W1 audio fixtures, a synthetic provider outage, the deterministic
+mock fallback, the W3 mock reasoning engine, and an in-memory event sink. It performs no
+network requests and uses no microphone or recording.

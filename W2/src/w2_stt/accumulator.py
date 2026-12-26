@@ -211,6 +211,11 @@ class OrderedTranscriptAccumulator:
         """Clear recorded diagnostic errors without altering segments."""
         self._recorded_errors.clear()
 
+    def clear_interim(self) -> None:
+        """Discard pending interim segments while preserving finalized transcript."""
+        self._interim_segments.clear()
+        self._latest_interim_sequence.clear()
+
     def reset(self) -> None:
         """Clear all stored segments, errors, and session deduplication states."""
         self._final_segments.clear()

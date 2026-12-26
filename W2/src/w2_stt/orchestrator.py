@@ -27,10 +27,11 @@ from w2_stt.exceptions import (
     STTInputError,
     STTPermanentError,
     STTProviderError,
+    STTCancelledError,
     to_transcript_error_info,
 )
 from w2_stt.preprocessing import AudioPreprocessingConfig, AudioPreprocessor
-from w2_stt.reliability import RetryConfig, execute_with_retry
+from w2_stt.reliability import CancellationToken, RetryConfig, execute_with_retry
 from w2_stt.schemas import (
     TranscriptErrorInfo,
     TranscriptEvent,
@@ -112,6 +113,7 @@ class STTOrchestrator:
         self._chunk_counter: int = 0
         self._total_audio_duration_ms: float = 0.0
         self._last_sequence_id: Optional[int] = None
+        self._last_correlation_id: Optional[str] = None
 
     @property
     def session_id(self) -> str:
@@ -157,27 +159,34 @@ class STTOrchestrator:
         self,
         chunk: Union[AudioChunk, bytes],
         context: Optional[Dict[str, Any]] = None,
+        cancellation_token: Optional[CancellationToken] = None,
     ) -> List[TranscriptEvent]:
         """Process a single audio chunk through preprocessing, adapter, and accumulator.
 
         Args:
             chunk: Input audio as an AudioChunk object or raw PCM bytes.
             context: Optional contextual metadata (overrides default session/language).
+            cancellation_token: Optional cooperative cancellation token checked before
+                processing, during retries/backoff, and before committing results.
 
         Returns:
-            List of generated TranscriptEvent instances.
+            List of generated TranscriptEvent instances (empty if cancelled).
 
         Raises:
             STTInputError: If chunk is invalid, empty, or unaligned and raise_on_error is True.
             STTProviderError: If provider fails after retries and raise_on_error is True.
         """
+        if cancellation_token is not None and cancellation_token.is_cancelled:
+            return []
+
         # 1. Normalize and validate input chunk
         audio_chunk: AudioChunk
         if isinstance(chunk, bytes):
             if len(chunk) == 0:
-                return self._handle_error(
+                return self._handle_error_if_active(
                     STTInputError("Audio byte payload is empty (0 bytes)"),
                     context,
+                    cancellation_token,
                 )
             # Default standard format for bare byte buffers: 16kHz, mono, 16-bit PCM
             default_fmt = AudioFormat(sample_rate=16000, channels=1, sample_width=2)
@@ -189,24 +198,27 @@ class STTOrchestrator:
                     timestamp_ms=self._total_audio_duration_ms,
                 )
             except Exception as exc:
-                return self._handle_error(
+                return self._handle_error_if_active(
                     STTInputError(f"Failed to wrap raw audio bytes: {exc}"),
                     context,
+                    cancellation_token,
                 )
         elif isinstance(chunk, AudioChunk):
             audio_chunk = chunk
         else:
-            return self._handle_error(
+            return self._handle_error_if_active(
                 STTInputError(
                     f"Invalid audio chunk type: {type(chunk).__name__}. Expected AudioChunk or bytes."
                 ),
                 context,
+                cancellation_token,
             )
 
         if len(audio_chunk.data) == 0:
-            return self._handle_error(
+            return self._handle_error_if_active(
                 STTInputError("AudioChunk payload is empty (0 bytes)"),
                 context,
+                cancellation_token,
             )
 
         # 2. Preprocess audio if preprocessor is configured
@@ -215,7 +227,14 @@ class STTOrchestrator:
             try:
                 processed_chunk = self._preprocessor.process(audio_chunk)
             except Exception as exc:
-                return self._handle_error(exc, context)
+                return self._handle_error_if_active(
+                    exc,
+                    context,
+                    cancellation_token,
+                )
+
+        if cancellation_token is not None and cancellation_token.is_cancelled:
+            return []
 
         # 3. Assemble invocation context preserving chunk metadata
         merged_context: Dict[str, Any] = {
@@ -233,10 +252,17 @@ class STTOrchestrator:
 
         # 4. Invoke transcription adapter under retry & timeout policy
         def _invoke_adapter() -> List[TranscriptEvent]:
-            events = self._adapter.process_audio_chunk(
-                processed_chunk.data,
-                context=merged_context,
-            )
+            bind_token = getattr(self._adapter, "set_active_cancellation_token", None)
+            if callable(bind_token):
+                bind_token(cancellation_token)
+            try:
+                events = self._adapter.process_audio_chunk(
+                    processed_chunk.data,
+                    context=merged_context,
+                )
+            finally:
+                if callable(bind_token):
+                    bind_token(None)
             return self._validate_provider_events(events)
 
         try:
@@ -245,44 +271,63 @@ class STTOrchestrator:
                 config=self._retry_config,
                 provider_name=self._adapter.provider_name,
                 sleep_func=self._sleep_func,
+                cancellation_token=cancellation_token,
             )
+        except STTCancelledError:
+            return []
         except Exception as exc:
-            return self._handle_error(exc, merged_context)
-
-        # 5. Enrich events with chunk telemetry if enabled
-        emitted_events: List[TranscriptEvent] = []
-        for raw_event in raw_events:
-            metadata = dict(raw_event.metadata)
-            metadata["sequence_id"] = processed_chunk.sequence_id
-            if merged_context.get("correlation_id") is not None:
-                metadata["correlation_id"] = merged_context["correlation_id"]
-            if self._config.preserve_chunk_metadata:
-                metadata.setdefault("chunk_sequence_id", processed_chunk.sequence_id)
-                metadata.setdefault("chunk_timestamp_ms", processed_chunk.timestamp_ms)
-                metadata.setdefault("chunk_duration_ms", processed_chunk.duration_ms)
-                metadata.setdefault("provider_name", self._adapter.provider_name)
-
-            event_to_accumulate = TranscriptEvent(
-                event_id=raw_event.event_id,
-                session_id=self._session_id,
-                event_type=raw_event.event_type,
-                timestamp=raw_event.timestamp,
-                segment=raw_event.segment,
-                error=raw_event.error,
-                metadata=metadata,
+            if cancellation_token is not None and cancellation_token.is_cancelled:
+                return []
+            return self._handle_error_if_active(
+                exc,
+                merged_context,
+                cancellation_token,
             )
 
-            # 6. Accumulate into session accumulator
-            self._accumulator.add_event(event_to_accumulate)
-            emitted_events.append(event_to_accumulate)
+        if cancellation_token is not None and cancellation_token.is_cancelled:
+            return []
 
-        # 7. Update internal metrics
-        self._chunk_counter += 1
-        self._last_sequence_id = processed_chunk.sequence_id
-        if processed_chunk.duration_ms:
-            self._total_audio_duration_ms += processed_chunk.duration_ms
+        def _commit_events() -> List[TranscriptEvent]:
+            emitted_events: List[TranscriptEvent] = []
+            for raw_event in raw_events:
+                metadata = dict(raw_event.metadata)
+                metadata["sequence_id"] = processed_chunk.sequence_id
+                if merged_context.get("correlation_id") is not None:
+                    metadata["correlation_id"] = merged_context["correlation_id"]
+                if self._config.preserve_chunk_metadata:
+                    metadata.setdefault("chunk_sequence_id", processed_chunk.sequence_id)
+                    metadata.setdefault("chunk_timestamp_ms", processed_chunk.timestamp_ms)
+                    metadata.setdefault("chunk_duration_ms", processed_chunk.duration_ms)
+                    metadata.setdefault("provider_name", self._adapter.provider_name)
 
-        return emitted_events
+                event_to_accumulate = TranscriptEvent(
+                    event_id=raw_event.event_id,
+                    session_id=self._session_id,
+                    event_type=raw_event.event_type,
+                    timestamp=raw_event.timestamp,
+                    segment=raw_event.segment,
+                    error=raw_event.error,
+                    metadata=metadata,
+                )
+                self._accumulator.add_event(event_to_accumulate)
+                emitted_events.append(event_to_accumulate)
+
+            self._chunk_counter += 1
+            self._last_sequence_id = (
+                processed_chunk.sequence_id
+                if self._last_sequence_id is None
+                else max(self._last_sequence_id, processed_chunk.sequence_id)
+            )
+            if merged_context.get("correlation_id") is not None:
+                self._last_correlation_id = merged_context["correlation_id"]
+            if processed_chunk.duration_ms:
+                self._total_audio_duration_ms += processed_chunk.duration_ms
+            return emitted_events
+
+        if cancellation_token is not None:
+            committed = cancellation_token.run_if_active(_commit_events)
+            return committed if committed is not None else []
+        return _commit_events()
 
     def process_chunks(
         self,
@@ -304,16 +349,33 @@ class STTOrchestrator:
             all_events.extend(events)
         return all_events
 
-    def flush(self) -> List[TranscriptEvent]:
+    def flush(
+        self,
+        cancellation_token: Optional[CancellationToken] = None,
+    ) -> List[TranscriptEvent]:
         """Flush any pending buffered interim transcription states from the provider.
 
         Executes under retry policy and ingests resulting finalized events into the accumulator.
 
+        Args:
+            cancellation_token: Optional cooperative cancellation token.
+
         Returns:
-            List of final TranscriptEvent instances emitted on flush.
+            List of final TranscriptEvent instances emitted on flush (empty if cancelled).
         """
+        if cancellation_token is not None and cancellation_token.is_cancelled:
+            return []
+
         def _invoke_flush() -> List[TranscriptEvent]:
-            return self._validate_provider_events(self._adapter.flush())
+            bind_token = getattr(self._adapter, "set_active_cancellation_token", None)
+            if callable(bind_token):
+                bind_token(cancellation_token)
+            try:
+                raw = self._adapter.flush()
+            finally:
+                if callable(bind_token):
+                    bind_token(None)
+            return self._validate_provider_events(raw)
 
         try:
             flushed_events = execute_with_retry(
@@ -321,30 +383,48 @@ class STTOrchestrator:
                 config=self._retry_config,
                 provider_name=self._adapter.provider_name,
                 sleep_func=self._sleep_func,
+                cancellation_token=cancellation_token,
             )
+        except STTCancelledError:
+            return []
         except Exception as exc:
-            return self._handle_error(exc)
-
-        enriched_events: List[TranscriptEvent] = []
-        for event in flushed_events:
-            metadata = dict(event.metadata)
-            metadata["sequence_id"] = self._last_sequence_id or 0
-            if self._config.preserve_chunk_metadata:
-                metadata.setdefault("provider_name", self._adapter.provider_name)
-                metadata.setdefault("flushed", True)
-            enriched = TranscriptEvent(
-                event_id=event.event_id,
-                session_id=self._session_id,
-                event_type=event.event_type,
-                timestamp=event.timestamp,
-                segment=event.segment,
-                error=event.error,
-                metadata=metadata,
+            if cancellation_token is not None and cancellation_token.is_cancelled:
+                return []
+            return self._handle_error_if_active(
+                exc,
+                cancellation_token=cancellation_token,
             )
-            self._accumulator.add_event(enriched)
-            enriched_events.append(enriched)
 
-        return enriched_events
+        if cancellation_token is not None and cancellation_token.is_cancelled:
+            return []
+
+        def _commit_flush() -> List[TranscriptEvent]:
+            enriched_events: List[TranscriptEvent] = []
+            for event in flushed_events:
+                metadata = dict(event.metadata)
+                metadata["sequence_id"] = 0 if self._last_sequence_id is None else self._last_sequence_id
+                if self._last_correlation_id is not None:
+                    metadata.setdefault("correlation_id", self._last_correlation_id)
+                if self._config.preserve_chunk_metadata:
+                    metadata.setdefault("provider_name", self._adapter.provider_name)
+                    metadata.setdefault("flushed", True)
+                enriched = TranscriptEvent(
+                    event_id=event.event_id,
+                    session_id=self._session_id,
+                    event_type=event.event_type,
+                    timestamp=event.timestamp,
+                    segment=event.segment,
+                    error=event.error,
+                    metadata=metadata,
+                )
+                self._accumulator.add_event(enriched)
+                enriched_events.append(enriched)
+            return enriched_events
+
+        if cancellation_token is not None:
+            committed = cancellation_token.run_if_active(_commit_flush)
+            return committed if committed is not None else []
+        return _commit_flush()
 
     def reset(self) -> None:
         """Reset the orchestration session, provider adapter, and transcript accumulator."""
@@ -353,6 +433,7 @@ class STTOrchestrator:
         self._chunk_counter = 0
         self._total_audio_duration_ms = 0.0
         self._last_sequence_id = None
+        self._last_correlation_id = None
         # If no explicit session_id was given at config, generate fresh session_id
         if self._config.session_id is None:
             self._session_id = f"stt-session-{uuid.uuid4().hex[:8]}"
@@ -418,6 +499,19 @@ class STTOrchestrator:
         )
         self._accumulator.add_event(err_event)
         return [err_event]
+
+    def _handle_error_if_active(
+        self,
+        error: Exception,
+        context: Optional[Dict[str, Any]] = None,
+        cancellation_token: Optional[CancellationToken] = None,
+    ) -> List[TranscriptEvent]:
+        if cancellation_token is None:
+            return self._handle_error(error, context)
+        result = cancellation_token.run_if_active(
+            lambda: self._handle_error(error, context)
+        )
+        return result if result is not None else []
 
     def _validate_provider_events(self, events: Any) -> List[TranscriptEvent]:
         """Validate adapter output and reject events attributed to another session."""

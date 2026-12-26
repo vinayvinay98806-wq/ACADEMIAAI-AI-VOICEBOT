@@ -12,7 +12,18 @@ Week 2 Module Additions:
 - Reliability: RetryConfig, execute_with_retry
 - Exceptions: STTError, STTConfigurationError, STTInputError, STTPreprocessingError,
   STTProviderError, STTTransientError, STTTimeoutError, STTPermanentError,
-  normalize_provider_error, to_transcript_error_info
+  STTQuotaExceededError, normalize_provider_error, to_transcript_error_info,
+  to_sanitized_transcript_error_info
+
+Week 3 Module Additions:
+- Session Transcription: ConfidencePolicy, SessionAwareTranscriptionManager,
+  SessionTranscriptEvent, TranscriptUpdateType
+- Cancellation & Fallback: STTCancelledError, CancellationToken,
+  FallbackTranscriptionAdapter
+- Audio Event Pipeline: AudioInputEvent, AudioEventTranscriptionPipeline,
+  normalize_audio_event
+- Event Sinks: TranscriptEventSink, InMemoryTranscriptEventSink, W5SessionEventSink
+- Reasoning Adapter: W3ReasoningAdapter
 """
 
 from w2_stt.schemas import (
@@ -41,8 +52,10 @@ from w2_stt.exceptions import (
     STTTransientError,
     STTTimeoutError,
     STTPermanentError,
+    STTQuotaExceededError,
     normalize_provider_error,
     to_transcript_error_info,
+    to_sanitized_transcript_error_info,
 )
 from w2_stt.orchestrator import (
     STTOrchestrator,
@@ -54,6 +67,20 @@ from w2_stt.session_transcription import (
     SessionTranscriptEvent,
     TranscriptUpdateType,
 )
+from w2_stt.fallback import FallbackTranscriptionAdapter
+from w2_stt.reliability import CancellationToken
+from w2_stt.audio_events import (
+    AudioEventTranscriptionPipeline,
+    AudioInputEvent,
+    normalize_audio_event,
+)
+from w2_stt.event_sink import (
+    InMemoryTranscriptEventSink,
+    TranscriptEventSink,
+    W5SessionEventSink,
+)
+from w2_stt.w3_adapter import W3ReasoningAdapter
+from w2_stt.exceptions import STTCancelledError
 
 __all__ = [
     # Schemas
@@ -82,8 +109,10 @@ __all__ = [
     "STTTransientError",
     "STTTimeoutError",
     "STTPermanentError",
+    "STTQuotaExceededError",
     "normalize_provider_error",
     "to_transcript_error_info",
+    "to_sanitized_transcript_error_info",
     # Orchestrator
     "STTOrchestrator",
     "OrchestratorConfig",
@@ -92,4 +121,14 @@ __all__ = [
     "SessionAwareTranscriptionManager",
     "SessionTranscriptEvent",
     "TranscriptUpdateType",
+    "STTCancelledError",
+    "CancellationToken",
+    "FallbackTranscriptionAdapter",
+    "AudioInputEvent",
+    "AudioEventTranscriptionPipeline",
+    "normalize_audio_event",
+    "TranscriptEventSink",
+    "InMemoryTranscriptEventSink",
+    "W5SessionEventSink",
+    "W3ReasoningAdapter",
 ]
