@@ -1,18 +1,23 @@
-# AcademiaAI AI Voice Co-Pilot: Workstream W2 (Speech-to-Text) - Week 3
+# AcademiaAI AI Voice Co-Pilot: Workstream W2 (Speech-to-Text) — Weeks 1–4
 
-> **Status:** Week 3 Implementation Complete (Session-Aware Revisions, Cancellation, Fallback & Integration Adapters)
-> **Workstream:** W2 — Speech-to-Text (STT)  
-> **Environment:** Python 3.10+ (Tested on Python 3.12.10)  
-> **Validation:** Pydantic v2  
-> **Test Suite:** Built-in `unittest` & `pytest` compatible (163 Tests, 100% Passing)
+> **Status:** Weeks 1–4 Implemented (Offline Mock Mode; W4/W6 integration remains external)
+> **Workstream:** W2 — Speech-to-Text (STT)
+> **Environment:** Python 3.10+ (Tested on Python 3.12.10)
+> **Validation:** Pydantic v2
+> **Test Suite:** Built-in `unittest` & `pytest` compatible (180 Tests, 100% Passing)
 
 ---
 
-## 1. Overview & Architecture
+## 1. Project Overview & Architecture
 
-Week 2 extends the isolated Speech-to-Text (STT) engine from Week 1 into an end-to-end, resilient orchestration layer. It seamlessly integrates the upstream **Worker 1 (W1) Audio Input & VAD** contracts (`AudioChunk`, `AudioFormat`) with provider-neutral transcription adapters, audio preprocessing, bounded retry policies, timeout guards, and chronological reconciliation accumulators.
+This directory (`W2/`) contains the complete, integrated **Weeks 1–4** implementation for **Workstream W2: Speech-to-Text (STT)** of the AcademiaAI AI Voice Co-Pilot project:
 
-The entire pipeline runs **100% offline**, requiring zero cloud credentials, external APIs, or physical microphone hardware.
+- **Week 1 (Audio Schemas & Chunking — preserved):** Authoritative `AudioFormat`, `AudioChunk`, `AudioError` hierarchy, `DeterministicChunker`, and `FakeMicrophoneSource` under `src/academiaai/audio/` (kept byte-identical to `W1/src/academiaai/audio/schemas.py`; no duplicate schemas).
+- **Week 2 (STT Orchestration & Reliability):** `BaseTranscriptionAdapter`, `DeterministicFakeTranscriber`, `TranscriptSegment`/`TranscriptEvent`/`TranscriptErrorInfo`, `AudioPreprocessor`, `STTOrchestrator`, `OrderedTranscriptAccumulator`, `RetryConfig`/`execute_with_retry`, and structured `STTError` normalization.
+- **Week 3 (Session-Aware Integration):** `SessionAwareTranscriptionManager`, `ConfidencePolicy`, `SessionTranscriptEvent`, cooperative `CancellationToken`, lazy `FallbackTranscriptionAdapter`, `AudioInputEvent`/`AudioEventTranscriptionPipeline`, `InMemoryTranscriptEventSink`, `W5SessionEventSink`, and `W3ReasoningAdapter`.
+- **Week 4 (Benchmarks, Consistency, Redacted Logging & Final Demo):** Reproducible `time.perf_counter_ns()` benchmark harness (`benchmarks/benchmark_transcription.py`), saved JSON results (`benchmarks/results/latest_benchmark.json`), structured redacted logging (`src/w2_stt/logging_utils.py`), deterministic synthetic regression fixtures (`tests/fixtures/synthetic_audio.py`), long-session/cancellation/redaction/benchmark test suites, provider setup guide, known limitations, and `demo_week4.py`.
+
+The entire pipeline runs **100% offline** by default, requiring zero cloud credentials, external APIs, or physical microphone hardware.
 
 ### End-to-End Workflow
 
@@ -63,9 +68,14 @@ Continuous Consolidated Transcript & Structured Timeline
 .
 ├── pyproject.toml              # Build configuration and scripts
 ├── requirements.txt            # Dependency specification (pydantic>=2.0.0, numpy>=1.24.0)
-├── README-W2.md                # Complete Week 1–3 documentation
+├── README-W2.md                # Complete Week 1–4 documentation
 ├── demo.py                     # Standalone Week 2 end-to-end demonstration script
 ├── demo_week3.py               # Offline Week 3 demonstration (audio events, fallback, W3 reasoning, sink)
+├── demo_week4.py               # Offline Week 4 final demo (long session, fallback, cancel, logging, benchmark)
+├── benchmarks/
+│   ├── benchmark_transcription.py # D22–D24 reproducible latency benchmark harness
+│   └── results/
+│       └── latest_benchmark.json  # Actual generated benchmark report (no audio/transcript/secrets)
 ├── src/
 │   ├── academiaai/             # Shared W1 audio contract definitions
 │   │   └── audio/
@@ -85,23 +95,29 @@ Continuous Consolidated Transcript & Structured Timeline
 │       ├── fallback.py         # Week 3: FallbackTranscriptionAdapter (lazy failover)
 │       ├── audio_events.py     # Week 3: AudioInputEvent & AudioEventTranscriptionPipeline
 │       ├── event_sink.py       # Week 3: InMemoryTranscriptEventSink & W5SessionEventSink
-│       └── w3_adapter.py       # Week 3: W3ReasoningAdapter
+│       ├── w3_adapter.py       # Week 3: W3ReasoningAdapter
+│       └── logging_utils.py    # Week 4: Redacted structured logging & RedactingFilter
 └── tests/
     ├── __init__.py
     ├── fixtures/
-    │   └── sample_events.py    # Controlled test event & segment fixtures
-    ├── test_schemas.py         # Week 1: Schema constraint tests
-    ├── test_adapter.py         # Week 1: Abstract interface compliance tests
-    ├── test_fake_transcriber.py# Week 1: Deterministic mock provider tests
-    ├── test_accumulator.py     # Week 1: Accumulator ordering and interim replacement tests
-    ├── test_audio/             # Week 1: W1 audio schema regression tests
+    │   ├── sample_events.py    # Controlled test event & segment fixtures
+    │   └── synthetic_audio.py  # Deterministic W1 synthetic audio fixture helper
+    ├── test_schemas.py         # Week 1/2: Schema constraint tests
+    ├── test_adapter.py         # Week 1/2: Abstract interface compliance tests
+    ├── test_fake_transcriber.py# Week 1/2: Deterministic mock provider tests
+    ├── test_accumulator.py     # Week 1/2: Accumulator ordering and interim replacement tests
+    ├── test_audio/             # Week 1: W1 audio schema & chunking regression tests
     ├── test_preprocessing.py   # Week 2: Resampling, normalization, channel downmixing tests
     ├── test_reliability.py     # Week 2: Timeouts, exponential retries, error normalization tests
     ├── test_orchestrator.py    # Week 2: Orchestration, chunk flow, metadata preservation tests
     ├── test_integration.py     # Week 2: Complete end-to-end integration tests
     ├── test_session_transcription.py # Week 3 Stage 1: Session revisions & confidence tests
     ├── test_week3_stage2.py    # Week 3 Stage 2: Cancellation, fallback & integration tests
-    └── test_week3_review_fixes.py # Week 3: Regression tests for code-review fixes
+    ├── test_week3_review_fixes.py # Week 3: Regression tests for code-review fixes
+    ├── test_week4_benchmarks.py # Week 4: Benchmark config, stats & report tests
+    ├── test_week4_long_sessions.py # Week 4: Long-session ordering, dedup & outage tests
+    ├── test_week4_cancellation.py # Week 4: Cancellation consistency tests
+    └── test_week4_redacted_logging.py # Week 4: Redacted logging & secret-leak tests
 ```
 
 ---
@@ -242,14 +258,17 @@ python -m unittest tests/test_session_transcription.py -v
 # Week 3 Stage 2 & review-fix regression tests
 python -m unittest tests/test_week3_stage2.py tests/test_week3_review_fixes.py -v
 
+# Week 4 tests (benchmarks, long sessions, cancellation, redacted logging)
+python -m unittest tests/test_week4_benchmarks.py tests/test_week4_long_sessions.py tests/test_week4_cancellation.py tests/test_week4_redacted_logging.py -v
+
 # Week 1 Regression tests
-python -m unittest tests/test_schemas.py tests/test_adapter.py tests/test_fake_transcriber.py tests/test_accumulator.py -v
+python -m unittest tests/test_schemas.py tests/test_adapter.py tests/test_fake_transcriber.py tests/test_accumulator.py tests/test_audio/test_schemas.py tests/test_audio/test_sources.py tests/test_audio/test_edge_cases.py -v
 ```
 
 ### Test Suite Summary:
-* **Total Tests:** 163
+* **Total Tests:** 180
 * **Failures / Errors:** 0 (100% Passing)
-* **Execution Time:** < 1 second
+* **Execution Time:** ~1.5 seconds
 
 ---
 
@@ -444,3 +463,106 @@ python demo_week3.py
 The demo uses deterministic W1 audio fixtures, a synthetic provider outage, the deterministic
 mock fallback, the W3 mock reasoning engine, and an in-memory event sink. It performs no
 network requests and uses no microphone or recording.
+
+---
+
+## 10. Week 4 (D22–D30): Benchmarks, Consistency, Redacted Logging & Provider Guide
+
+### 10.1 D22–D24: Reproducible Latency Benchmarks
+
+`benchmarks/benchmark_transcription.py` measures total and per-chunk STT pipeline latency
+using `time.perf_counter_ns()` and deterministic synthetic W1 `AudioChunk` fixtures generated
+by `FakeMicrophoneSource.generate_chunks(...)`. It is kept separate from unit tests and stores
+no transcript text, raw audio payloads, or credentials in its JSON report.
+
+Run from `W2/`:
+
+```powershell
+$env:PYTHONPATH = "src;."
+python benchmarks/benchmark_transcription.py --iterations 15 --warmup 3 --chunks 40
+```
+
+Saved report: `benchmarks/results/latest_benchmark.json` (contains UTC timestamp, timer name,
+provider config, fixture config, iteration/warmup counts, `avg_ms`/`p50_ms`/`p95_ms`/`min_ms`/
+`max_ms` for total and per-chunk latency, environment info, and known limitations).
+
+### 10.2 D25–D27: Long-Session Consistency, Cancellation & Redacted Logging
+
+- **Long-session consistency** (`tests/test_week4_long_sessions.py`): verifies 120-chunk
+  sequential sessions, missing/duplicate/out-of-order chunks with explicit
+  `AUDIO_SEQUENCE_GAP` reporting, empty/invalid sequence rejection, repeated idempotent
+  finalization, and mid-session outage failover with zero lost or duplicated final segments.
+- **Cancellation consistency** (`tests/test_week4_cancellation.py`): verifies cancellation
+  before transcription, during in-flight calls, between chunks after partial transcripts,
+  during long sessions, and during retry backoff (preventing subsequent attempts and fallback
+  activation).
+- **Redacted logging** (`src/w2_stt/logging_utils.py`, `tests/test_week4_redacted_logging.py`):
+  `get_stt_logger()` attaches `RedactingFilter` and `log_stt_event()` emits structured JSON
+  lines containing only safe diagnostics (`event_type`, `session_ref`, `provider_name`,
+  `sequence_id`, `duration_ms`, `error_category`, `status`).
+
+#### Security & Redacted Logging Policy
+
+Logs MUST NEVER contain:
+- Transcript text (`text`, `transcript`, `transcript_text`, `user_query`).
+- Raw audio bytes, recordings, or payloads (`audio`, `audio_bytes`, `audio_data`, `raw_audio`, `chunk`, `data`, `payload`, `recording`).
+- API keys, bearer tokens, secrets, passwords, or credentials (`api_key`, `token`, `authorization`, `secret`, `password`, `credentials`, plus regex scrubbing for `Bearer ...`, `sk-...`, `AIza...`, `AKIA...`).
+- Raw user/session identifiers (logged only as deterministic SHA-256 prefix `sess-<12 hex>` via `safe_session_ref()`).
+
+### 10.3 D28–D29: Provider Setup Guide
+
+#### Mock Provider (Default — Offline)
+
+- **Class:** `w2_stt.fake_transcriber.DeterministicFakeTranscriber`
+- **Requirements:** None beyond `requirements.txt` (`pydantic>=2.0.0`, `numpy>=1.24.0`).
+- **Environment variables:** None required. No API keys or network access needed.
+- **Configuration:** Passed as `adapter_factory=DeterministicFakeTranscriber` to `SessionAwareTranscriptionManager` (also the default `fallback_adapter_factory`).
+
+#### Real Provider Integration (Contract Only)
+
+No real cloud STT vendor SDK (e.g., Deepgram, OpenAI Whisper API, AssemblyAI) is bundled or
+implemented inside `W2/` yet. To integrate a real provider without changing W2 orchestration:
+
+1. Implement a subclass of `w2_stt.adapter.BaseTranscriptionAdapter` implementing:
+   - `provider_name -> str`
+   - `process_audio_chunk(chunk: bytes, context: Optional[Dict[str, Any]] = None) -> List[TranscriptEvent]`
+   - `flush() -> List[TranscriptEvent]`
+   - `reset() -> None`
+2. Install that vendor's SDK separately in the runtime environment (do not add unused SDKs to `W2/requirements.txt`).
+3. Supply credentials solely via runtime environment variables (never commit `.env` files or hardcoded keys). W2 itself does **not** read or define vendor-specific API key environment variable names because no vendor adapter is shipped here; your custom adapter should read its own key (for example, `os.environ["STT_PROVIDER_API_KEY"]` or the vendor's standard variable) and raise `PermissionError` / `STTPermanentError` on auth failure (401/403) so W2 never silently falls back on bad credentials.
+4. Normalize vendor errors via `normalize_provider_error()` or raise `STTTransientError`, `STTTimeoutError`, `STTQuotaExceededError`, or `STTPermanentError` so retry and fallback rules behave deterministically.
+5. Pass the adapter constructor/factory to `SessionAwareTranscriptionManager(adapter_factory=...)` with an explicit `OrchestratorConfig(retry_config=RetryConfig(...))`.
+
+### 10.4 D30: Running the Final Week 4 Demo
+
+Run from `W2/`:
+
+```powershell
+$env:PYTHONPATH = "src;."
+python demo_week4.py
+```
+
+`demo_week4.py` executes the real W2 pipeline offline across: (1) 24-chunk synthetic long
+session with interim revisions, finalizations, and sink publishing; (2) transient provider
+outage fallback to `DeterministicFakeTranscriber`; (3) mid-session cancellation preserving
+finalized text and discarding pending interims; (4) live redacted logging verification; and
+(5) live `time.perf_counter_ns()` latency benchmark execution.
+
+### 10.5 Current Implementation Status & Known Limitations
+
+| Week | Scope | Status |
+| :--- | :--- | :--- |
+| Week 1 | Audio schemas, validation, deterministic chunking (`src/academiaai/audio/`) | Complete & verified |
+| Week 2 | Adapter contract, mock transcriber, preprocessing, orchestrator, retry, accumulator | Complete & verified |
+| Week 3 | Session revisions, confidence policy, cancellation, lazy fallback, W1/W3/W5 adapters | Complete & verified |
+| Week 4 | Latency benchmarks, long-session & cancellation tests, redacted logging, docs, `demo_week4.py` | Complete & verified |
+
+Known limitations (Weeks 1–4):
+- **Mock provider only:** No live cloud STT provider or acoustic model inference is bundled.
+- **Cooperative cancellation:** Synchronous Python provider calls cannot be forcibly aborted; daemon worker threads run until return or process exit.
+- **Timeout thread overhead:** When `timeout_seconds` is set, each attempt spawns a daemon thread; `timeout_seconds=None` runs directly on the calling thread.
+- **Benchmark variability:** Reported latencies measure offline mock orchestration and vary across host CPUs, OS scheduling, and Python versions.
+- **Long-session memory:** `OrderedTranscriptAccumulator` retains finalized segments and seen event IDs for the lifetime of the session; event sinks cap deduplication caches at `10_000` IDs by default.
+- **External integrations:** W4 has no transcript-to-`WorkflowPlan` contract; W6 frontend still uses static mock data; W5's `InMemorySessionRepository.add_event()` does not deduplicate by `event_id` (sink dedup is process-local); W5 exposes REST only (no websocket/push bus).
+- **Resampling fidelity:** `AudioPreprocessor` uses deterministic linear interpolation rather than band-limited polyphase resampling.
+- **Sibling `sys.path` coupling:** `demo_week3.py`, `test_week3_stage2.py`, and `test_week3_review_fixes.py` add sibling `W1/src`, `W3`, and `W5` directories to `sys.path`.

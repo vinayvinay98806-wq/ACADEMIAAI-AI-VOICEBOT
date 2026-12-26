@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import math
 import threading
 import time
@@ -26,6 +27,7 @@ from w2_stt.exceptions import (
 )
 from w2_stt.fake_transcriber import DeterministicFakeTranscriber
 from w2_stt.fallback import FallbackTranscriptionAdapter
+from w2_stt.logging_utils import get_stt_logger, log_stt_event
 from w2_stt.orchestrator import OrchestratorConfig, STTOrchestrator
 from w2_stt.reliability import CancellationToken, RetryConfig
 from w2_stt.schemas import TranscriptErrorInfo, TranscriptEvent, TranscriptEventType
@@ -157,6 +159,7 @@ class SessionAwareTranscriptionManager:
         self._registry_lock = threading.RLock()
         self._sessions: Dict[str, _SessionStream] = {}
         self._issued_adapters: weakref.WeakSet[BaseTranscriptionAdapter] = weakref.WeakSet()
+        self._logger = get_stt_logger("w2_stt.session")
 
     @property
     def confidence_threshold(self) -> float:
@@ -242,6 +245,14 @@ class SessionAwareTranscriptionManager:
                     sleep_func=self._sleep_func,
                 ),
             )
+        log_stt_event(
+            self._logger,
+            logging.INFO,
+            "session_created",
+            session_id=identifier,
+            provider_name=session_adapter.provider_name,
+            status="active",
+        )
         return identifier
 
     def process_chunk(
@@ -318,6 +329,15 @@ class SessionAwareTranscriptionManager:
             state.cancellation_emitted = True
             should_cleanup = state.active_operations == 0
         cleanup_errors = self._cleanup_cancelled_session(state) if should_cleanup else []
+        log_stt_event(
+            self._logger,
+            logging.INFO,
+            "session_cancelled",
+            session_id=state.session_id,
+            sequence_id=state.last_sequence_id,
+            status="cancelled",
+            extra={"cleanup_errors": len(cleanup_errors)},
+        )
         return cleanup_errors + [event]
 
     def get_transcript(self, session_id: str, include_interim: bool = False) -> str:

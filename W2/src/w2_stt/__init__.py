@@ -24,6 +24,10 @@ Week 3 Module Additions:
   normalize_audio_event
 - Event Sinks: TranscriptEventSink, InMemoryTranscriptEventSink, W5SessionEventSink
 - Reasoning Adapter: W3ReasoningAdapter
+
+Week 4 Module Additions:
+- Redacted Logging: LOGGER_NAME, RedactingFilter, get_stt_logger, log_stt_event,
+  redact_text, safe_session_ref, sanitize_log_fields
 """
 
 from w2_stt.schemas import (
@@ -81,6 +85,15 @@ from w2_stt.event_sink import (
 )
 from w2_stt.w3_adapter import W3ReasoningAdapter
 from w2_stt.exceptions import STTCancelledError
+from w2_stt.logging_utils import (
+    LOGGER_NAME,
+    RedactingFilter,
+    get_stt_logger,
+    log_stt_event,
+    redact_text,
+    safe_session_ref,
+    sanitize_log_fields,
+)
 
 __all__ = [
     # Schemas
@@ -131,4 +144,12 @@ __all__ = [
     "InMemoryTranscriptEventSink",
     "W5SessionEventSink",
     "W3ReasoningAdapter",
+    # Week 4 redacted logging
+    "LOGGER_NAME",
+    "RedactingFilter",
+    "get_stt_logger",
+    "log_stt_event",
+    "redact_text",
+    "safe_session_ref",
+    "sanitize_log_fields",
 ]

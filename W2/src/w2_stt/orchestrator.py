@@ -14,6 +14,7 @@ Guarantees:
 
 from __future__ import annotations
 
+import logging
 import time
 import uuid
 from dataclasses import dataclass, field
@@ -30,6 +31,7 @@ from w2_stt.exceptions import (
     STTCancelledError,
     to_transcript_error_info,
 )
+from w2_stt.logging_utils import get_stt_logger, log_stt_event
 from w2_stt.preprocessing import AudioPreprocessingConfig, AudioPreprocessor
 from w2_stt.reliability import CancellationToken, RetryConfig, execute_with_retry
 from w2_stt.schemas import (
@@ -114,6 +116,7 @@ class STTOrchestrator:
         self._total_audio_duration_ms: float = 0.0
         self._last_sequence_id: Optional[int] = None
         self._last_correlation_id: Optional[str] = None
+        self._logger = get_stt_logger("w2_stt.orchestrator")
 
     @property
     def session_id(self) -> str:
@@ -251,6 +254,8 @@ class STTOrchestrator:
         merged_context["session_id"] = self._session_id
 
         # 4. Invoke transcription adapter under retry & timeout policy
+        chunk_start_ns = time.perf_counter_ns()
+
         def _invoke_adapter() -> List[TranscriptEvent]:
             bind_token = getattr(self._adapter, "set_active_cancellation_token", None)
             if callable(bind_token):
@@ -322,6 +327,18 @@ class STTOrchestrator:
                 self._last_correlation_id = merged_context["correlation_id"]
             if processed_chunk.duration_ms:
                 self._total_audio_duration_ms += processed_chunk.duration_ms
+            elapsed_ms = (time.perf_counter_ns() - chunk_start_ns) / 1_000_000.0
+            log_stt_event(
+                self._logger,
+                logging.INFO,
+                "chunk_processed",
+                session_id=self._session_id,
+                provider_name=self._adapter.provider_name,
+                sequence_id=processed_chunk.sequence_id,
+                duration_ms=elapsed_ms,
+                status="ok",
+                extra={"event_count": len(emitted_events)},
+            )
             return emitted_events
 
         if cancellation_token is not None:
@@ -496,6 +513,16 @@ class STTOrchestrator:
             event_type=TranscriptEventType.ERROR,
             error=error_info,
             metadata=metadata,
+        )
+        log_stt_event(
+            self._logger,
+            logging.WARNING,
+            "transcription_error",
+            session_id=self._session_id,
+            provider_name=self._adapter.provider_name,
+            sequence_id=metadata.get("sequence_id") if isinstance(metadata.get("sequence_id"), int) else None,
+            error_category=error_info.code,
+            status="error",
         )
         self._accumulator.add_event(err_event)
         return [err_event]

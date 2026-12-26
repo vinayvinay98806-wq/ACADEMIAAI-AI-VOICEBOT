@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import math
 import threading
 import time
@@ -12,6 +13,7 @@ from typing import Any, Dict, List, Mapping, Optional, Set, Tuple, Union
 from academiaai.audio.schemas import AudioChunk, AudioError, AudioFormat
 from w2_stt.event_sink import TranscriptEventSink
 from w2_stt.exceptions import STTConfigurationError, STTInputError
+from w2_stt.logging_utils import get_stt_logger, log_stt_event
 from w2_stt.session_transcription import (
     SessionAwareTranscriptionManager,
     SessionTranscriptEvent,
@@ -174,6 +176,7 @@ class AudioEventTranscriptionPipeline:
         self._closed_sessions: Set[str] = set()
         self._cancelled_sessions: Set[str] = set()
         self._cancelled_published: Set[str] = set()
+        self._logger = get_stt_logger("w2_stt.audio_events")
 
     def create_session(
         self,
@@ -275,6 +278,16 @@ class AudioEventTranscriptionPipeline:
                 first_missing,
                 last_missing,
                 time.time(),
+            )
+            log_stt_event(
+                self._logger,
+                logging.WARNING,
+                "audio_sequence_gap",
+                session_id=session_id,
+                sequence_id=first_missing,
+                error_category="AUDIO_SEQUENCE_GAP",
+                status="gap_reported",
+                extra={"missing_count": last_missing - first_missing + 1},
             )
             await self._publish(session_id, [gap_event])
             updates.append(gap_event)

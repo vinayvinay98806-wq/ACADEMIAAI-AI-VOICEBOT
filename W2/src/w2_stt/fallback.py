@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import threading
 import time
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
@@ -20,6 +21,7 @@ from w2_stt.exceptions import (
     normalize_provider_error,
 )
 from w2_stt.fake_transcriber import DeterministicFakeTranscriber
+from w2_stt.logging_utils import get_stt_logger, log_stt_event
 from w2_stt.reliability import CancellationToken, RetryConfig, execute_with_retry
 from w2_stt.schemas import TranscriptErrorInfo, TranscriptEvent, TranscriptEventType, TranscriptSegment
 
@@ -112,6 +114,7 @@ class FallbackTranscriptionAdapter(BaseTranscriptionAdapter):
         self._primary_final_segment_ids: Set[str] = set()
         self._segment_id_remap: Dict[str, str] = {}
         self._active_token_local = threading.local()
+        self._logger = get_stt_logger("w2_stt.fallback")
 
     @property
     def provider_name(self) -> str:
@@ -303,6 +306,17 @@ class FallbackTranscriptionAdapter(BaseTranscriptionAdapter):
         chunk: bytes,
         context: Optional[Dict[str, Any]],
     ) -> List[TranscriptEvent]:
+        log_stt_event(
+            self._logger,
+            logging.WARNING,
+            "provider_fallback_activated",
+            session_id=(context or {}).get("session_id"),
+            provider_name=self._primary.provider_name,
+            sequence_id=(context or {}).get("sequence_id") if isinstance((context or {}).get("sequence_id"), int) else None,
+            error_category=self._fallback_reason or "provider_failure",
+            status="fallback_active",
+            extra={"fallback_provider": self.fallback_label},
+        )
         self._replay_pending_chunks()
         return self._run_fallback(self._fallback.process_audio_chunk, chunk, context)
 
