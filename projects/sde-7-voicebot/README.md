@@ -1,4 +1,4 @@
-# W4 – Agentic Workflow: Checkpoint & Resume, Audit Trail & Approval Integration (Weeks 1–3)
+# W4 – Agentic Workflow: Failure-Injection, Replay Fixtures, Policy Matrix & Release Readiness (Weeks 1–4)
 
 This directory contains the complete implementation for **Worker 4 (Agentic Workflow)** within the AcademiaAI Voicebot initiative, strictly isolated under `projects/sde-7-voicebot/`.
 
@@ -51,7 +51,18 @@ projects/sde-7-voicebot/
 │   ├── idempotency.py        # Week 3: IdempotencyStore, key generation, concurrent flight lock
 │   ├── audit.py              # Week 3: StepAuditRecord, ProgressEvents, ExecutionHistory
 │   ├── integrations.py       # Week 3: WorkflowProposals, BackendApproval, ApprovalUIService
+│   ├── replay.py             # Week 4: WorkflowReplayFixture, WorkflowReplayer, ReplayVerificationResult
 │   └── executor.py           # WorkflowExecutor: unified execution, checkpoint, audit, approvals
+├── docs/
+│   ├── POLICY_MATRIX.md      # Week 4: Full POL-01..POL-18 policy matrix & enforcement mapping
+│   ├── RUNBOOK.md            # Week 4: Operator runbook, recovery, replay & troubleshooting
+│   └── ADDING_TOOLS_SAFELY.md # Week 4: Safe tool design, registration & test checklist
+├── fixtures/
+│   ├── normal_harmless_lookup_and_propagation.json
+│   ├── consequential_approved_status_update.json
+│   ├── consequential_rejected_safety_proof.json
+│   ├── approval_expired_safety_proof.json
+│   └── permission_scope_denied.json
 ├── tests/
 │   ├── __init__.py
 │   ├── test_schemas.py                      # Schemas, fields, expiry, serialization
@@ -64,8 +75,11 @@ projects/sde-7-voicebot/
 │   ├── test_policy_and_security.py          # 16 mandated policy & security compliance proofs
 │   ├── test_checkpoint_and_idempotency.py   # Week 3 Days 15-16: checkpoint, resume, recovery, idempotency
 │   ├── test_audit_and_progress.py           # Week 3 Days 17-18: step audit, progress events, history
-│   └── test_integrations_and_approval.py    # Week 3 Days 19-21: proposals, backend sync, UI security
-├── demo.py                   # Standalone Weeks 2 & 3 multi-scenario demonstration script
+│   ├── test_integrations_and_approval.py    # Week 3 Days 19-21: proposals, backend sync, UI security
+│   ├── test_failure_injection.py            # Week 4 Days 22-24: failure-injection safety proofs
+│   ├── test_replay_fixtures.py              # Week 4 Days 24-26: replay fixture capture & verification
+│   └── test_policy_matrix_enforcement.py    # Week 4 Days 26-28: POL-01..POL-18 matrix enforcement
+├── demo.py                   # Standalone Weeks 2–4 multi-scenario demonstration script
 └── README.md                 # Architecture, API contracts, mock-mode guide, and test reports
 ```
 
@@ -374,8 +388,48 @@ python3.12 projects/sde-7-voicebot/demo.py
 #### Verified Weeks 1–3 Test Summary
 
 - **Existing Week 1–2 suites (8 files):** 83 tests — **PASSED**
-- **New Week 3 suites (3 files):** 29 tests — **PASSED**
+- **New Week 3 suites (3 files):** 32 tests — **PASSED**
   - `tests/test_checkpoint_and_idempotency.py`: 11 tests (checkpoint creation, strict checksum validation, resume after failure, no duplicate step execution, recovery limits & permanent failure, duplicate & concurrent idempotency including failure/exception/timeout/payload-mismatch, invalid/missing/corrupted file checkpoints, downstream reference & skipped step recovery)
-  - `tests/test_audit_and_progress.py`: 6 tests (step-level audit fields, chronological progress events & subscriber delivery, failing subscriber isolation, failed/retried tracking & immutability, cancellation/rejection/expiry progress events, checkpoint/resume audit preservation)
-  - `tests/test_integrations_and_approval.py`: 12 tests (valid/invalid `WorkflowProposals`, consequential downgrade prevention, malformed proposal errors, cross-workflow `ApprovalManager` isolation, backend state retrieval/expiry/HTTP error & stale local prevention, backend unavailability, UI approve/duplicate/concurrent/cross-workflow `submission_id`/reject/expired/wrong-binding security)
-- **Total:** **112 tests passed in 0.463s** (`OK`), plus reproducible Demos A–F in `demo.py`.
+  - `tests/test_audit_and_progress.py`: 7 tests (step-level audit fields, chronological progress events & subscriber delivery, failing subscriber isolation, failed/retried tracking & immutability, cancellation/rejection/expiry progress events, checkpoint/resume audit preservation)
+  - `tests/test_integrations_and_approval.py`: 14 tests (valid/invalid `WorkflowProposals`, consequential downgrade prevention, malformed proposal errors, cross-workflow `ApprovalManager` isolation, backend state retrieval/expiry/HTTP error & stale local prevention, backend unavailability, UI approve/duplicate/concurrent/cross-workflow `submission_id`/reject/expired/wrong-binding security)
+- **Weeks 1–3 Subtotal:** **115 tests passed**
+
+---
+
+## 12. Week 4 Release Readiness: Failure Injection, Replay, Policy Matrix & Runbook
+
+### 12.1 Week 4 Deliverables & Documentation
+- **Policy Matrix (`POL-01`–`POL-18`):** [`docs/POLICY_MATRIX.md`](docs/POLICY_MATRIX.md) — maps every validation, permission, approval, retry, idempotency, FSM, backend sync, checkpoint, and proposal rule to runtime enforcement and test IDs.
+- **Operator Runbook:** [`docs/RUNBOOK.md`](docs/RUNBOOK.md) — clean-clone setup, default mock mode, approval lifecycle, crash recovery, permanent failure triage, replay execution, and troubleshooting.
+- **Adding a New Tool Safely:** [`docs/ADDING_TOOLS_SAFELY.md`](docs/ADDING_TOOLS_SAFELY.md) — `ToolSpec` classification, isolated mock data factories, `ToolRegistry` registration, and mandatory safety test checklist.
+- **Deterministic Replay Engine (`agentic_workflow/replay.py`) & Checked-In Fixtures (`fixtures/`):**
+  - `WorkflowReplayer.capture_fixture(...)` captures past runs (reusing `WorkflowPlan`, `WorkflowCheckpoint`, and `ExecutionHistory` without duplicating schemas).
+  - `WorkflowReplayer.replay(fixture, raise_on_mismatch=True)` replays past runs in isolated mock mode (`create_default_registry(isolated=True)`) and verifies final state, step statuses, and tool invocation counts.
+  - Five checked-in JSON replay fixtures under [`fixtures/`](fixtures/) covering normal read-only propagation, approved consequential execution, rejected safety proof, expired approval safety proof, and permission-scope denial.
+
+### 12.2 Critical Defects Fixed in Week 4
+1. **Shared global mock store leakage (`mock_tools.py`):** Added `create_mock_data_store()`, `reset_mock_store()`, and `create_default_registry(isolated=True)` so consecutive runs and deterministic replays do not share mutations across runs.
+2. **Paused-state `run()` bypass (`executor.py`):** Calling `WorkflowExecutor.run()` directly while in `WorkflowState.PAUSED` now returns a clean failure (`paused=True`) instead of executing steps without calling `resume()`.
+3. **Uncaught `IdempotencyError` during `run()` (`executor.py`):** Conflicting payloads reusing an `idempotency_key` during execution are now caught cleanly, transition the step and workflow to `failed` (`idempotency_violation=True`, `permanent_failure=True`), record audit/progress events, and save a checkpoint.
+4. **Unvalidated dynamic `$step_id` references & retry/timeout fields (`validator.py`):** `PlanValidator` now rejects unknown/self/forward `$step_id` references, negative/bool `max_retries`, and non-positive/non-finite `timeout_seconds` statically before execution.
+5. **Template payload preservation for replay (`executor.py`):** `WorkflowExecutor` preserves `_initial_plan_snapshot` prior to in-place `$step_id` payload resolution so captured replay fixtures retain dynamic expressions cleanly.
+
+### 12.3 Known Limitations
+- **Cross-worker live integrations:** Worker 3 (`WorkflowProposals`), Worker 5 (HTTP approval backend), and Worker 6 (frontend UI) live on separate branches outside this W4 directory; `MockBackendApprovalClient` and mock mode remain the default until live endpoints are integrated.
+- **Step timeout thread cancellation:** Python `ThreadPoolExecutor` cannot forcibly preempt a running Python thread on timeout; `WorkflowExecutor` stops waiting cleanly via non-blocking shutdown (`wait=False`) so the workflow fails immediately without blocking, assuming well-behaved handlers.
+- **Single-process file checkpoint locking:** `FileCheckpointStore` uses atomic temp-file replacement (`os.replace`) and in-process `threading.RLock`; multi-process concurrent writes to the same workflow directory would require an external lock or database store.
+- **In-memory default stores:** `InMemoryCheckpointStore`, `IdempotencyStore`, and `AuditTrailManager` store state in memory unless backed by `FileCheckpointStore` or external persistence.
+
+### 12.4 Week 4 Verification & Day 30 Release Gate
+
+```bash
+python -B -m unittest discover -s projects/sde-7-voicebot/tests -t projects/sde-7-voicebot -v
+python -B projects/sde-7-voicebot/demo.py
+```
+
+- **Weeks 1–3 suites (11 files):** 115 tests — **PASSED**
+- **Week 4 suites (3 files):** 21 tests — **PASSED**
+  - `tests/test_failure_injection.py`: 11 tests (handler exceptions, bounded retry cap at 5, stale local approval vs backend outage/reject/expire, cross-workflow tampering, consequential downgrade injection, idempotency payload tampering, checkpoint tampering & permanent recovery block, paused-run bypass, step timeout blocking downstream consequential step, invalid dynamic refs/retries/timeouts, UI expired approval)
+  - `tests/test_replay_fixtures.py`: 5 tests (all 5 checked-in JSON fixtures, live capture/save/repeated isolated replay determinism, strict mismatch detection, malformed fixture rejection, checkpoint-based replay)
+  - `tests/test_policy_matrix_enforcement.py`: 5 tests enforcing `POL-01` through `POL-18`
+- **Total:** **136 tests passed** (`OK`), plus Demos A–G passing in `demo.py`.

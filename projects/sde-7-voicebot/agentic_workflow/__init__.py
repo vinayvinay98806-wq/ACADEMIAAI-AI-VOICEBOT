@@ -1,9 +1,9 @@
 """
-Agentic Workflow Package - Worker 4 (Weeks 1–3).
+Agentic Workflow Package - Worker 4 (Weeks 1–4).
 
 Public exports for schemas, state machine, mock tools, validator, approval manager,
 checkpoint & recovery, idempotency, audit trail & progress events, external adapters,
-and executor.
+deterministic replay, and executor.
 """
 
 from .schemas import (
@@ -26,6 +26,8 @@ from .mock_tools import (
     ToolRegistry,
     academic_lookup_handler,
     create_default_registry,
+    create_mock_data_store,
+    reset_mock_store,
     student_status_update_handler,
 )
 from .validator import (
@@ -75,6 +77,12 @@ from .integrations import (
     UIApprovalView,
     WorkflowProposalAdapter,
 )
+from .replay import (
+    ReplayError,
+    ReplayVerificationResult,
+    WorkflowReplayFixture,
+    WorkflowReplayer,
+)
 from .executor import (
     WorkflowExecutor,
 )
@@ -95,6 +103,8 @@ __all__ = [
     # Tools and Registry
     "ToolRegistry",
     "create_default_registry",
+    "create_mock_data_store",
+    "reset_mock_store",
     "ACADEMIC_LOOKUP_SPEC",
     "STUDENT_STATUS_UPDATE_SPEC",
     "academic_lookup_handler",
@@ -140,6 +150,11 @@ __all__ = [
     "UIApprovalAction",
     "UIApprovalView",
     "UIApprovalResponse",
+    # Replay & Fixtures (Week 4)
+    "WorkflowReplayFixture",
+    "ReplayVerificationResult",
+    "WorkflowReplayer",
+    "ReplayError",
     # Executor
     "WorkflowExecutor",
 ]

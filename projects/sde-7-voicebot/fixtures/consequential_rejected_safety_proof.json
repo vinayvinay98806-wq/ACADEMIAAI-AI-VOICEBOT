@@ -1,0 +1,67 @@
+{
+  "fixture_version": "1.0",
+  "fixture_id": "consequential_rejected_safety_proof",
+  "description": "Consequential probation update is rejected by operator; tool invocation count remains strictly 0.",
+  "created_at": "2026-12-26T00:00:00+00:00",
+  "plan_snapshot": {
+    "workflow_id": "wf-fixture-rejected-03",
+    "goal": "Reject unauthorized probation placement",
+    "state": "draft",
+    "created_at": "2026-12-26T00:00:00+00:00",
+    "timeout_seconds": null,
+    "metadata": {
+      "fixture": "consequential_rejected_safety_proof"
+    },
+    "steps": [
+      {
+        "step_id": "step_probation",
+        "tool_name": "student_status_update",
+        "input_payload": {
+          "student_id": "S103",
+          "new_status": "probation",
+          "reason": "Insufficient evidence"
+        },
+        "dependencies": [],
+        "is_consequential": null,
+        "status": "pending",
+        "result": null,
+        "metadata": {},
+        "retry_count": 0,
+        "max_retries": 0,
+        "timeout_seconds": null,
+        "is_idempotent": null
+      }
+    ]
+  },
+  "authorized_permissions": [
+    "academic:read",
+    "academic:write"
+  ],
+  "workflow_timeout_seconds": null,
+  "default_step_timeout_seconds": null,
+  "approval_decisions": [
+    {
+      "step_id": "step_probation",
+      "approved": false,
+      "reason": "Disciplinary committee denied probation request",
+      "approver": "committee_chair"
+    }
+  ],
+  "backend_states": [],
+  "use_ui_service": true,
+  "expected_final_state": "failed",
+  "expected_step_statuses": {
+    "step_probation": "failed"
+  },
+  "expected_tool_invocations": {
+    "academic_lookup": 0,
+    "student_status_update": 0
+  },
+  "metadata": {
+    "category": "failure_safety_proof",
+    "policy_ids": [
+      "POL-08",
+      "POL-10"
+    ]
+  }
+}

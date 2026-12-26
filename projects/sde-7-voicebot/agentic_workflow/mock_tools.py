@@ -11,12 +11,11 @@ validation, and invocation tracking.
 
 from __future__ import annotations
 
+import copy
 from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 from .schemas import ToolSpec, WorkflowResult
 
-
-# In-memory deterministic mock database for student and course records
-MOCK_STUDENTS: Dict[str, Dict[str, Any]] = {
+_INITIAL_MOCK_STUDENTS: Dict[str, Dict[str, Any]] = {
     "S101": {
         "student_id": "S101",
         "name": "Alice Johnson",
@@ -43,7 +42,7 @@ MOCK_STUDENTS: Dict[str, Dict[str, Any]] = {
     },
 }
 
-MOCK_COURSES: Dict[str, Dict[str, Any]] = {
+_INITIAL_MOCK_COURSES: Dict[str, Dict[str, Any]] = {
     "CS101": {
         "course_id": "CS101",
         "title": "Introduction to Computer Science",
@@ -66,6 +65,23 @@ MOCK_COURSES: Dict[str, Dict[str, Any]] = {
         "instructor": "Dr. Claude Shannon",
     },
 }
+
+# In-memory deterministic mock database for student and course records
+MOCK_STUDENTS: Dict[str, Dict[str, Any]] = copy.deepcopy(_INITIAL_MOCK_STUDENTS)
+MOCK_COURSES: Dict[str, Dict[str, Any]] = copy.deepcopy(_INITIAL_MOCK_COURSES)
+
+
+def create_mock_data_store() -> Tuple[Dict[str, Dict[str, Any]], Dict[str, Dict[str, Any]]]:
+    """Return fresh deep-copied mock student and course data stores for isolated execution/replay."""
+    return copy.deepcopy(_INITIAL_MOCK_STUDENTS), copy.deepcopy(_INITIAL_MOCK_COURSES)
+
+
+def reset_mock_store() -> None:
+    """Reset the shared module-level mock stores back to their deterministic initial state."""
+    MOCK_STUDENTS.clear()
+    MOCK_STUDENTS.update(copy.deepcopy(_INITIAL_MOCK_STUDENTS))
+    MOCK_COURSES.clear()
+    MOCK_COURSES.update(copy.deepcopy(_INITIAL_MOCK_COURSES))
 
 # Allowed values for student_status_update
 ALLOWED_STATUSES = {"active", "on_leave", "probation", "graduated"}
@@ -97,35 +113,36 @@ ACADEMIC_LOOKUP_SPEC = ToolSpec(
 )
 
 
-def academic_lookup_handler(payload: Dict[str, Any]) -> WorkflowResult:
-    """
-    Deterministic mock handler for looking up academic records.
-    Read-only, completely isolated, returns deterministic in-memory data.
-    """
+def _lookup_academic_record(
+    payload: Dict[str, Any],
+    students: Dict[str, Dict[str, Any]],
+    courses: Dict[str, Dict[str, Any]],
+) -> WorkflowResult:
+    """Shared deterministic lookup logic against the provided student and course stores."""
     record_type = payload.get("record_type")
     record_id = payload.get("record_id")
 
     if record_type == "student":
-        student = MOCK_STUDENTS.get(str(record_id))
+        student = students.get(str(record_id))
         if student is None:
             return WorkflowResult.fail(
                 error=f"Student record '{record_id}' not found.",
                 metadata={"record_type": "student", "record_id": record_id},
             )
         return WorkflowResult.ok(
-            output=dict(student),
+            output=copy.deepcopy(student),
             metadata={"record_type": "student", "record_id": record_id},
         )
 
     elif record_type == "course":
-        course = MOCK_COURSES.get(str(record_id))
+        course = courses.get(str(record_id))
         if course is None:
             return WorkflowResult.fail(
                 error=f"Course record '{record_id}' not found.",
                 metadata={"record_type": "course", "record_id": record_id},
             )
         return WorkflowResult.ok(
-            output=dict(course),
+            output=copy.deepcopy(course),
             metadata={"record_type": "course", "record_id": record_id},
         )
 
@@ -134,6 +151,14 @@ def academic_lookup_handler(payload: Dict[str, Any]) -> WorkflowResult:
             error=f"Invalid record_type '{record_type}'. Allowed values: ['student', 'course'].",
             metadata={"record_type": record_type},
         )
+
+
+def academic_lookup_handler(payload: Dict[str, Any]) -> WorkflowResult:
+    """
+    Deterministic mock handler for looking up academic records.
+    Read-only, completely isolated, returns deterministic in-memory data.
+    """
+    return _lookup_academic_record(payload, MOCK_STUDENTS, MOCK_COURSES)
 
 
 # ---------------------------------------------------------------------------
@@ -167,12 +192,11 @@ STUDENT_STATUS_UPDATE_SPEC = ToolSpec(
 )
 
 
-def student_status_update_handler(payload: Dict[str, Any]) -> WorkflowResult:
-    """
-    Deterministic mock handler for updating student status.
-    Harmless local mock (modifies local in-memory dict, no external writes).
-    Classified as consequential, requiring prior explicit approval.
-    """
+def _update_student_status(
+    payload: Dict[str, Any],
+    students: Dict[str, Dict[str, Any]],
+) -> WorkflowResult:
+    """Shared deterministic mutation logic against the provided student store."""
     student_id = str(payload.get("student_id", ""))
     new_status = str(payload.get("new_status", ""))
     reason = str(payload.get("reason", ""))
@@ -185,12 +209,11 @@ def student_status_update_handler(payload: Dict[str, Any]) -> WorkflowResult:
             f"Invalid status '{new_status}'. Allowed values: {sorted(ALLOWED_STATUSES)}."
         )
 
-    student = MOCK_STUDENTS.get(student_id)
+    student = students.get(student_id)
     if student is None:
         return WorkflowResult.fail(f"Student '{student_id}' does not exist.")
 
     previous_status = student.get("status", "unknown")
-    # Update local in-memory record deterministically
     student["status"] = new_status
 
     return WorkflowResult.ok(
@@ -203,6 +226,15 @@ def student_status_update_handler(payload: Dict[str, Any]) -> WorkflowResult:
         },
         metadata={"consequential": True, "action": "status_update"},
     )
+
+
+def student_status_update_handler(payload: Dict[str, Any]) -> WorkflowResult:
+    """
+    Deterministic mock handler for updating student status.
+    Harmless local mock (modifies local in-memory dict, no external writes).
+    Classified as consequential, requiring prior explicit approval.
+    """
+    return _update_student_status(payload, MOCK_STUDENTS)
 
 
 # ---------------------------------------------------------------------------
@@ -365,14 +397,28 @@ class ToolRegistry:
             )
 
 
-def create_default_registry() -> ToolRegistry:
+def create_default_registry(isolated: bool = False) -> ToolRegistry:
     """
     Factory creating a ToolRegistry pre-populated with exactly the two
     harmless deterministic mock tools:
     1. academic_lookup
     2. student_status_update
+
+    When isolated=True, each registry receives its own fresh deep-copied mock data
+    store so consecutive runs or deterministic replays do not share mutations.
     """
     registry = ToolRegistry()
-    registry.register(ACADEMIC_LOOKUP_SPEC, academic_lookup_handler)
-    registry.register(STUDENT_STATUS_UPDATE_SPEC, student_status_update_handler)
+    if isolated:
+        students, courses = create_mock_data_store()
+        registry.register(
+            ACADEMIC_LOOKUP_SPEC,
+            lambda payload: _lookup_academic_record(payload, students, courses),
+        )
+        registry.register(
+            STUDENT_STATUS_UPDATE_SPEC,
+            lambda payload: _update_student_status(payload, students),
+        )
+    else:
+        registry.register(ACADEMIC_LOOKUP_SPEC, academic_lookup_handler)
+        registry.register(STUDENT_STATUS_UPDATE_SPEC, student_status_update_handler)
     return registry

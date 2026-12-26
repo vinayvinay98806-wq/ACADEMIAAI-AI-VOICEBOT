@@ -12,7 +12,9 @@ Provides static validation for WorkflowPlan objects prior to execution:
 
 from __future__ import annotations
 
-from typing import Dict, List, Optional, Set
+import math
+import re
+from typing import Any, Dict, List, Optional, Set
 from .schemas import WorkflowPlan, WorkflowStep, ToolSpec
 from .mock_tools import ToolRegistry
 
@@ -61,6 +63,14 @@ class PlanValidator:
         if not plan.steps or not isinstance(plan.steps, list):
             raise PlanValidationError("WorkflowPlan must contain at least one step in 'steps'.")
 
+        if plan.timeout_seconds is not None and (
+            isinstance(plan.timeout_seconds, bool)
+            or not isinstance(plan.timeout_seconds, (int, float))
+            or not math.isfinite(float(plan.timeout_seconds))
+            or plan.timeout_seconds <= 0
+        ):
+            raise PlanValidationError("WorkflowPlan 'timeout_seconds' must be a positive finite number.")
+
     def _validate_steps(
         self,
         plan: WorkflowPlan,
@@ -82,6 +92,21 @@ class PlanValidator:
 
             if not step.tool_name or not str(step.tool_name).strip():
                 raise PlanValidationError(f"Step '{step.step_id}' must specify a non-empty 'tool_name'.")
+
+            if isinstance(step.max_retries, bool) or not isinstance(step.max_retries, int) or step.max_retries < 0:
+                raise PlanValidationError(
+                    f"Step '{step.step_id}' max_retries must be a non-negative integer."
+                )
+
+            if step.timeout_seconds is not None and (
+                isinstance(step.timeout_seconds, bool)
+                or not isinstance(step.timeout_seconds, (int, float))
+                or not math.isfinite(float(step.timeout_seconds))
+                or step.timeout_seconds <= 0
+            ):
+                raise PlanValidationError(
+                    f"Step '{step.step_id}' timeout_seconds must be a positive finite number."
+                )
 
             # Validate against tool registry if provided
             if self.registry is not None:
@@ -209,6 +234,44 @@ class PlanValidator:
                         f"Execution order violation: Step '{step.step_id}' (position {idx}) depends on step '{dep}' "
                         f"(position {dep_idx}), which appears after it in execution sequence."
                     )
+            self._validate_payload_references(step, idx, step_indices)
+
+    def _validate_payload_references(
+        self,
+        step: WorkflowStep,
+        step_idx: int,
+        step_indices: Dict[str, int],
+    ) -> None:
+        """Ensure dynamic '$step_id.key' and '{{step_id.key}}' references point to earlier steps."""
+        ref_pattern = re.compile(r"^(?:\$\s*([A-Za-z_][A-Za-z0-9_-]*)(?:\.|\[|$)|\{\{\s*([A-Za-z_][A-Za-z0-9_-]*)(?:\.|\[|\s*\}\}))")
+
+        def _check_value(val: Any) -> None:
+            if isinstance(val, str):
+                trimmed = val.strip()
+                m = ref_pattern.match(trimmed)
+                if m:
+                    ref_step_id = m.group(1) or m.group(2)
+                    if ref_step_id not in step_indices:
+                        raise PlanValidationError(
+                            f"Step '{step.step_id}' references unknown step '{ref_step_id}' in payload expression '{val}'."
+                        )
+                    if ref_step_id == step.step_id:
+                        raise PlanValidationError(
+                            f"Step '{step.step_id}' cannot reference its own output in payload expression '{val}'."
+                        )
+                    if step_indices[ref_step_id] >= step_idx:
+                        raise PlanValidationError(
+                            f"Execution order violation: Step '{step.step_id}' references output from '{ref_step_id}', "
+                            f"which does not appear earlier in the plan."
+                        )
+            elif isinstance(val, dict):
+                for inner in val.values():
+                    _check_value(inner)
+            elif isinstance(val, list):
+                for inner in val:
+                    _check_value(inner)
+
+        _check_value(step.input_payload or {})
 
     def get_topological_order(self, plan: WorkflowPlan) -> List[str]:
         """

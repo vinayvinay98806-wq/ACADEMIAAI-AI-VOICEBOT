@@ -1,5 +1,5 @@
 """
-Demonstration Script for W4 Agentic Workflow (Weeks 2 & 3).
+Demonstration Script for W4 Agentic Workflow (Weeks 2–4).
 
 Demonstrates:
 - DEMO A: Harmless read-only workflow executes successfully (with dynamic output propagation).
@@ -10,10 +10,13 @@ Demonstrates:
   resume & failed-step recovery without repeating completed steps -> audit & progress events ->
   backend + UI approval -> duplicate approval safety.
 - DEMO F (Week 3): UI rejection and expired approval safety proofs (invocation count == 0).
+- DEMO G (Week 4): Failure-injection (backend outage & payload-tampered idempotency) and
+  deterministic replay from checked-in JSON replay fixtures.
 """
 
 import json
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 from typing import Any, Dict
 from agentic_workflow import (
     ApprovalManager,
@@ -25,6 +28,8 @@ from agentic_workflow import (
     WorkflowExecutor,
     WorkflowPlan,
     WorkflowProposalAdapter,
+    WorkflowReplayer,
+    WorkflowReplayFixture,
     WorkflowResult,
     WorkflowStep,
     create_default_registry,
@@ -416,6 +421,52 @@ def demo_f_week3_rejection_and_expiry_safety() -> None:
     print(f"2. Expired Approval -> accepted={exp_resp.accepted}, error_code={exp_resp.error_code}, tool_calls={registry.get_invocation_count('student_status_update')}")
 
 
+def demo_g_week4_failure_injection_and_replay() -> None:
+    """DEMO G (Week 4): Failure-injection safety proof and deterministic JSON fixture replay."""
+    print_section("DEMO G (Week 4): Failure-Injection Safety & Deterministic Fixture Replay")
+
+    # 1. Failure-Injection: Stale local approval blocked during authoritative backend outage
+    registry = create_default_registry(isolated=True)
+    backend = MockBackendApprovalClient(available=True)
+    plan_fi = WorkflowPlan(
+        workflow_id="wf-demo-g-fi",
+        goal="Verify backend outage blocks consequential action even with stale local approval",
+        steps=[
+            WorkflowStep(
+                step_id="step_write",
+                tool_name="student_status_update",
+                input_payload={"student_id": "S101", "new_status": "on_leave", "reason": "Outage check"},
+            )
+        ],
+    )
+    exec_fi = WorkflowExecutor(plan=plan_fi, registry=registry, backend_approval_client=backend)
+    exec_fi.run()
+    req = exec_fi.get_approval_request("step_write")
+    if req is not None:
+        req.status = "APPROVED"  # Inject stale local cache
+    backend.set_available(False)  # Inject backend outage
+    res_fi = exec_fi.run()
+    print(
+        f"1. Backend Outage Failure-Injection -> state={exec_fi.current_state.value}, "
+        f"success={res_fi.success}, tool_calls={registry.get_invocation_count('student_status_update')}"
+    )
+
+    # 2. Deterministic Replay from checked-in Week 4 JSON fixtures
+    fixtures_dir = Path(__file__).resolve().parent / "fixtures"
+    replayer = WorkflowReplayer()
+    for fixture_name in (
+        "normal_harmless_lookup_and_propagation.json",
+        "consequential_approved_status_update.json",
+        "consequential_rejected_safety_proof.json",
+    ):
+        fixture = WorkflowReplayFixture.load(fixtures_dir / fixture_name)
+        replay_res = replayer.replay(fixture, raise_on_mismatch=True)
+        print(
+            f"2. Replay '{fixture.fixture_id}' -> matched={replay_res.matched}, "
+            f"final_state={replay_res.actual_final_state}, invocations={replay_res.actual_tool_invocations}"
+        )
+
+
 if __name__ == "__main__":
     demo_a_harmless_workflow()
     demo_b_consequential_approval_flow()
@@ -423,3 +474,4 @@ if __name__ == "__main__":
     demo_d_safety_and_policy_features()
     demo_e_week3_checkpoint_audit_and_approval()
     demo_f_week3_rejection_and_expiry_safety()
+    demo_g_week4_failure_injection_and_replay()

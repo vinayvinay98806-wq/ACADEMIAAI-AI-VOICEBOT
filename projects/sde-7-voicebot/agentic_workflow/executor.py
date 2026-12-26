@@ -41,7 +41,7 @@ from .checkpoint import (
     new_checkpoint_id,
     validate_checkpoint,
 )
-from .idempotency import IdempotencyStore
+from .idempotency import IdempotencyError, IdempotencyStore
 from .integrations import BackendApprovalClient, BackendUnavailableError
 from .mock_tools import ToolRegistry, create_default_registry
 from .schemas import ApprovalRequest, WorkflowPlan, WorkflowResult, WorkflowStep, _get_utc_now_iso
@@ -109,6 +109,12 @@ class WorkflowExecutor:
 
         # Week 2 compatible flat audit log tracking executor events
         self.audit_log: List[Dict[str, Any]] = []
+        # Preserve pre-execution template plan snapshot for deterministic replay capture
+        self._initial_plan_snapshot: Dict[str, Any] = copy.deepcopy(plan.to_dict())
+
+    def get_initial_plan_snapshot(self) -> Dict[str, Any]:
+        """Return a deep copy of the initial WorkflowPlan snapshot before runtime payload resolution."""
+        return copy.deepcopy(self._initial_plan_snapshot)
 
     @property
     def approval_requests(self) -> Dict[str, ApprovalRequest]:
@@ -887,6 +893,11 @@ class WorkflowExecutor:
                 output={"workflow_id": self.plan.workflow_id, "status": "already_succeeded"},
                 metadata={"state": WorkflowState.SUCCEEDED.value},
             )
+        if self.state_machine.current_state == WorkflowState.PAUSED:
+            return WorkflowResult.fail(
+                "Workflow is paused. Call resume() or resume_from_checkpoint() to continue.",
+                metadata={"state": WorkflowState.PAUSED.value, "paused": True},
+            )
 
         # Validate plan structure, DAG consistency, and permission scopes
         try:
@@ -1255,14 +1266,17 @@ class WorkflowExecutor:
             )
             step.metadata["idempotency_key"] = idem_key
 
-            result, replayed = self.idempotency_store.execute(
-                idempotency_key=idem_key,
-                action=lambda: self._execute_step_with_timeout(step, resolved_payload),
-                workflow_id=self.plan.workflow_id,
-                step_id=step.step_id,
-                tool_name=step.tool_name,
-                payload=resolved_payload,
-            )
+            try:
+                result, replayed = self.idempotency_store.execute(
+                    idempotency_key=idem_key,
+                    action=lambda: self._execute_step_with_timeout(step, resolved_payload),
+                    workflow_id=self.plan.workflow_id,
+                    step_id=step.step_id,
+                    tool_name=step.tool_name,
+                    payload=resolved_payload,
+                )
+            except IdempotencyError as idem_err:
+                return self._handle_idempotency_error(step, idem_key, idem_err, step_start_iso, step_t0)
             step.result = result
 
             if replayed:
@@ -1308,14 +1322,17 @@ class WorkflowExecutor:
                             message=f"Retrying step '{step.step_id}' (attempt {step.retry_count}/{max_retries}).",
                             metadata={"attempt": step.retry_count, "max_retries": max_retries},
                         )
-                        result, _ = self.idempotency_store.execute(
-                            idempotency_key=idem_key,
-                            action=lambda: self._execute_step_with_timeout(step, resolved_payload),
-                            workflow_id=self.plan.workflow_id,
-                            step_id=step.step_id,
-                            tool_name=step.tool_name,
-                            payload=resolved_payload,
-                        )
+                        try:
+                            result, _ = self.idempotency_store.execute(
+                                idempotency_key=idem_key,
+                                action=lambda: self._execute_step_with_timeout(step, resolved_payload),
+                                workflow_id=self.plan.workflow_id,
+                                step_id=step.step_id,
+                                tool_name=step.tool_name,
+                                payload=resolved_payload,
+                            )
+                        except IdempotencyError as idem_err:
+                            return self._handle_idempotency_error(step, idem_key, idem_err, step_start_iso, step_t0)
                         step.result = result
                 else:
                     self._record_audit(
@@ -1539,6 +1556,65 @@ class WorkflowExecutor:
             metadata={"request_id": req.request_id},
         )
         self._auto_save_checkpoint(f"Approval rejected for step '{step.step_id}'")
+        return step.result
+
+    def _handle_idempotency_error(
+        self,
+        step: WorkflowStep,
+        idem_key: str,
+        err: IdempotencyError,
+        step_start_iso: str,
+        step_t0: float,
+    ) -> WorkflowResult:
+        """Fail workflow safely when an idempotency key conflicts with a differing payload."""
+        prev_wf_state = self.current_state.value
+        duration_ms = round((time.monotonic() - step_t0) * 1000.0, 3)
+        step.status = "failed"
+        step.result = WorkflowResult.fail(
+            error=str(err),
+            metadata={
+                "step_id": step.step_id,
+                "idempotency_key": idem_key,
+                "idempotency_violation": True,
+                "permanent_failure": True,
+            },
+        )
+        if self.state_machine.can_transition_to(WorkflowState.FAILED):
+            self._transition_state(
+                WorkflowState.FAILED,
+                reason=f"Idempotency violation on step '{step.step_id}': {err}",
+            )
+        self._record_audit("idempotency_violation", step_id=step.step_id, idempotency_key=idem_key, error=str(err))
+        self._record_step_audit(
+            event_type="step_failed",
+            step=step,
+            previous_state="running",
+            new_state=WorkflowState.FAILED.value,
+            start_timestamp=step_start_iso,
+            completion_timestamp=_get_utc_now_iso(),
+            duration_ms=duration_ms,
+            result_status="failed",
+            error=step.result.error,
+            metadata={"idempotency_key": idem_key, "idempotency_violation": True},
+        )
+        self._emit_progress(
+            ProgressEventType.STEP_FAILED,
+            step_id=step.step_id,
+            step_name=step.tool_name,
+            previous_state="running",
+            new_state="failed",
+            message=step.result.error,
+            metadata={"idempotency_violation": True},
+        )
+        self._emit_progress(
+            ProgressEventType.WORKFLOW_FAILED,
+            step_id=step.step_id,
+            step_name=step.tool_name,
+            previous_state=prev_wf_state,
+            new_state=WorkflowState.FAILED.value,
+            message=step.result.error,
+        )
+        self._auto_save_checkpoint(f"Idempotency violation at step '{step.step_id}'")
         return step.result
 
     def _execute_step_with_timeout(self, step: WorkflowStep, payload: Dict[str, Any]) -> WorkflowResult:

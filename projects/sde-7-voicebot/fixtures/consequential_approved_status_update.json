@@ -1,0 +1,90 @@
+{
+  "fixture_version": "1.0",
+  "fixture_id": "consequential_approved_status_update",
+  "description": "Consequential student_status_update pauses for approval, receives explicit UI approval, and executes once.",
+  "created_at": "2026-12-26T00:00:00+00:00",
+  "plan_snapshot": {
+    "workflow_id": "wf-fixture-approved-02",
+    "goal": "Lookup student S102 and update status to on_leave with operator approval",
+    "state": "draft",
+    "created_at": "2026-12-26T00:00:00+00:00",
+    "timeout_seconds": null,
+    "metadata": {
+      "fixture": "consequential_approved_status_update"
+    },
+    "steps": [
+      {
+        "step_id": "step_lookup",
+        "tool_name": "academic_lookup",
+        "input_payload": {
+          "record_type": "student",
+          "record_id": "S102"
+        },
+        "dependencies": [],
+        "is_consequential": null,
+        "status": "pending",
+        "result": null,
+        "metadata": {},
+        "retry_count": 0,
+        "max_retries": 0,
+        "timeout_seconds": null,
+        "is_idempotent": null
+      },
+      {
+        "step_id": "step_update",
+        "tool_name": "student_status_update",
+        "input_payload": {
+          "student_id": "$step_lookup.student_id",
+          "new_status": "on_leave",
+          "reason": "Verified medical leave"
+        },
+        "dependencies": [
+          "step_lookup"
+        ],
+        "is_consequential": null,
+        "status": "pending",
+        "result": null,
+        "metadata": {
+          "idempotency_key": "idem-fixture-s102-leave"
+        },
+        "retry_count": 0,
+        "max_retries": 0,
+        "timeout_seconds": null,
+        "is_idempotent": null
+      }
+    ]
+  },
+  "authorized_permissions": [
+    "academic:read",
+    "academic:write"
+  ],
+  "workflow_timeout_seconds": null,
+  "default_step_timeout_seconds": null,
+  "approval_decisions": [
+    {
+      "step_id": "step_update",
+      "approved": true,
+      "reason": "Registrar approved medical documentation",
+      "approver": "registrar_01"
+    }
+  ],
+  "backend_states": [],
+  "use_ui_service": true,
+  "expected_final_state": "succeeded",
+  "expected_step_statuses": {
+    "step_lookup": "completed",
+    "step_update": "completed"
+  },
+  "expected_tool_invocations": {
+    "academic_lookup": 1,
+    "student_status_update": 1
+  },
+  "metadata": {
+    "category": "approval_granted",
+    "policy_ids": [
+      "POL-07",
+      "POL-13",
+      "POL-16"
+    ]
+  }
+}
