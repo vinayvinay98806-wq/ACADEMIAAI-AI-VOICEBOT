@@ -25,7 +25,12 @@ export const PendingActionsList: React.FC<PendingActionsListProps> = ({
         </div>
 
         {pendingActions.length > 0 && (
-          <span className="pending-counter" aria-label={`${pendingActions.length} actions pending approval`}>
+          <span
+            className="pending-counter"
+            role="status"
+            aria-live="polite"
+            aria-label={`${pendingActions.length} actions pending approval`}
+          >
             {pendingActions.length} Pending
           </span>
         )}
@@ -68,6 +73,7 @@ export const PendingActionsList: React.FC<PendingActionsListProps> = ({
                   className="btn-review-action"
                   onClick={() => onReviewAction(action)}
                   aria-haspopup="dialog"
+                  aria-label={`Review and decide: ${action.title}`}
                 >
                   <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
                     <circle cx="12" cy="12" r="10" />

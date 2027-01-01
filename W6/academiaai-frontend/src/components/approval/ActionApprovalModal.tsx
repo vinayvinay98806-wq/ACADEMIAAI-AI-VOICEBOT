@@ -22,12 +22,25 @@ export const ActionApprovalModal: React.FC<ActionApprovalModalProps> = ({
   const rejectBtnRef = useRef<HTMLButtonElement>(null);
   const cancelBtnRef = useRef<HTMLButtonElement>(null);
   const modalContainerRef = useRef<HTMLDivElement>(null);
+  const previouslyFocusedRef = useRef<HTMLElement | null>(null);
 
+  // Move focus into dialog on mount and restore focus to triggering element on close
   useEffect(() => {
+    previouslyFocusedRef.current =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
     approveBtnRef.current?.focus();
+
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      if (previouslyFocusedRef.current && previouslyFocusedRef.current.isConnected) {
+        previouslyFocusedRef.current.focus();
+      }
+    };
   }, []);
 
-  // Handle escape key and focus trapping
+  // Handle escape key and strict focus trapping
   useEffect(() => {
     const handleKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
@@ -37,23 +50,27 @@ export const ActionApprovalModal: React.FC<ActionApprovalModalProps> = ({
         return;
       }
 
-      // Focus trap within modal
       if (e.key === 'Tab' && modalContainerRef.current) {
         const focusableElements = modalContainerRef.current.querySelectorAll<HTMLElement>(
-          'button:not([disabled]), input:not([disabled]), textarea:not([disabled]), [tabindex="0"]'
+          'button:not([disabled]), input:not([disabled]), textarea:not([disabled]), select:not([disabled]), a[href], [tabindex="0"]'
         );
+        if (focusableElements.length === 0) {
+          e.preventDefault();
+          return;
+        }
         const firstElement = focusableElements[0];
         const lastElement = focusableElements[focusableElements.length - 1];
+        const isInside = modalContainerRef.current.contains(document.activeElement);
 
         if (e.shiftKey) {
-          if (document.activeElement === firstElement) {
+          if (!isInside || document.activeElement === firstElement) {
             e.preventDefault();
-            lastElement?.focus();
+            lastElement.focus();
           }
         } else {
-          if (document.activeElement === lastElement) {
+          if (!isInside || document.activeElement === lastElement) {
             e.preventDefault();
-            firstElement?.focus();
+            firstElement.focus();
           }
         }
       }
@@ -102,6 +119,7 @@ export const ActionApprovalModal: React.FC<ActionApprovalModalProps> = ({
         role="dialog"
         aria-modal="true"
         aria-labelledby="approval-modal-title"
+        aria-describedby="approval-modal-desc"
         onClick={(e) => e.stopPropagation()}
       >
         <div className={`modal-header-banner banner-${action.riskLevel}`}>
@@ -148,7 +166,7 @@ export const ActionApprovalModal: React.FC<ActionApprovalModalProps> = ({
             </div>
           )}
 
-          <div className="modal-section">
+          <div className="modal-section" id="approval-modal-desc">
             <span className="section-label">Action Impact & Description</span>
             <p className="impact-text">{action.description}</p>
             <div className="impact-warning-box">
@@ -164,17 +182,17 @@ export const ActionApprovalModal: React.FC<ActionApprovalModalProps> = ({
           <div className="modal-section">
             <span className="section-label">Execution Target & Payloads</span>
             <div className="parameters-table-wrapper">
-              <table className="parameters-table">
+              <table className="parameters-table" aria-label="Action parameters">
                 <tbody>
                   <tr>
-                    <td className="param-key">Target Gateway</td>
+                    <th scope="row" className="param-key">Target Gateway</th>
                     <td className="param-value">
                       <code>{action.targetSystem}</code>
                     </td>
                   </tr>
                   {Object.entries(action.parameters).map(([key, val]) => (
                     <tr key={key}>
-                      <td className="param-key">{key}</td>
+                      <th scope="row" className="param-key">{key}</th>
                       <td className="param-value">{val}</td>
                     </tr>
                   ))}

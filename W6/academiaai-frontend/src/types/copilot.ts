@@ -135,6 +135,17 @@ export interface AcademicSourceReference {
 }
 
 /**
+ * Microphone permission lifecycle states.
+ */
+export type MicrophonePermissionState =
+  | 'not-requested'
+  | 'requesting'
+  | 'granted'
+  | 'denied'
+  | 'unsupported'
+  | 'error';
+
+/**
  * Microphone hardware and capture stream status.
  */
 export interface MicrophoneCaptureStatus {
@@ -144,7 +155,9 @@ export interface MicrophoneCaptureStatus {
   deviceName: string;
   sampleRate: number;
   channels: number;
-  permission: 'granted' | 'prompt' | 'denied';
+  permission: MicrophonePermissionState | 'prompt';
+  permissionError?: string | null;
+  isSimulated?: boolean;
 }
 
 /**
@@ -156,6 +169,72 @@ export interface ErrorState {
   code?: string;
   timestamp: string;
   retryAction?: () => void;
+}
+
+/**
+ * Strongly typed REST API request & response contracts (aligned with W5 & W2 schemas).
+ */
+export interface CreateSessionRequest {
+  user_id: string;
+  metadata?: Record<string, string | number | boolean>;
+}
+
+export interface SessionRecord {
+  session_id: string;
+  user_id: string;
+  state: SessionState;
+  metadata?: Record<string, string | number | boolean>;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface SessionEventRecord {
+  event_id: string;
+  session_id: string;
+  event_type: string;
+  payload: Record<string, unknown>;
+  timestamp: string;
+}
+
+export interface SessionCreateData {
+  session: SessionRecord;
+  event?: SessionEventRecord;
+}
+
+export interface SessionCreateResponse {
+  success: boolean;
+  data: SessionCreateData;
+}
+
+export interface SingleSessionResponse {
+  success: boolean;
+  data: SessionRecord;
+}
+
+export interface SessionEventsResponse {
+  success: boolean;
+  session_id: string;
+  events: SessionEventRecord[];
+  total: number;
+}
+
+export interface TranscriptResponse {
+  success: boolean;
+  session_id: string;
+  segments: TranscriptItem[];
+  total: number;
+}
+
+export interface ApiErrorDetail {
+  code: string;
+  message: string;
+  request_id?: string | null;
+  details?: unknown;
+}
+
+export interface ApiErrorEnvelope {
+  success: false;
+  error: ApiErrorDetail;
 }
 
 /**

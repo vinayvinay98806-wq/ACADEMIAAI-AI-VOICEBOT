@@ -8,6 +8,7 @@ export interface HeaderProps {
   screenContextEnabled: boolean;
   toggleConnection: () => void;
   onTriggerTestAlert: () => void;
+  onSimulateTimeout?: () => void;
 }
 
 export const Header: React.FC<HeaderProps> = ({
@@ -17,6 +18,7 @@ export const Header: React.FC<HeaderProps> = ({
   screenContextEnabled,
   toggleConnection,
   onTriggerTestAlert,
+  onSimulateTimeout,
 }) => {
   return (
     <header className="copilot-header" role="banner">
@@ -32,7 +34,7 @@ export const Header: React.FC<HeaderProps> = ({
           <div className="brand-title-row">
             <h1 className="brand-title">AcademiaAI</h1>
             <span className="brand-badge">Voice Co-Pilot</span>
-            <span className="brand-tag">Work 6: Frontend & UX (Week 3)</span>
+            <span className="brand-tag">Work 6: Frontend & UX (Week 4)</span>
           </div>
           <p className="brand-sub">Active Context: CS 685 — Deep Learning & NLP (Prof. Reynolds)</p>
         </div>
@@ -96,6 +98,17 @@ export const Header: React.FC<HeaderProps> = ({
         <div className="meta-divider" aria-hidden="true" />
 
         <div className="header-actions">
+          {onSimulateTimeout && (
+            <button
+              type="button"
+              className="btn-ghost-sm"
+              onClick={onSimulateTimeout}
+              title="Simulate a backend API timeout with retry and recovery"
+              aria-label="Simulate backend timeout"
+            >
+              Simulate Timeout
+            </button>
+          )}
           <button
             type="button"
             className="btn-ghost-sm"

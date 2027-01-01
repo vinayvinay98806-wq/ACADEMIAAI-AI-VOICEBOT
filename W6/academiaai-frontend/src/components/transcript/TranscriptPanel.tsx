@@ -13,13 +13,15 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
   isLoading = false,
 }) => {
   const bottomRef = useRef<HTMLDivElement>(null);
-  const [copied, setCopied] = useState(false);
+  const [copyStatus, setCopyStatus] = useState<'idle' | 'copied' | 'error'>('idle');
 
   useEffect(() => {
-    bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
+    if (typeof bottomRef.current?.scrollIntoView === 'function') {
+      bottomRef.current.scrollIntoView({ behavior: 'smooth' });
+    }
   }, [transcripts]);
 
-  const handleCopyTranscript = () => {
+  const handleCopyTranscript = async () => {
     const text = transcripts
       .map((t) => {
         const status = t.isFinal ? 'FINAL' : 'INTERIM';
@@ -28,9 +30,16 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
         return `[${t.timestamp}] [${status}] ${speaker}${conf}: ${t.text}`;
       })
       .join('\n\n');
-    navigator.clipboard.writeText(text);
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
+    try {
+      if (!navigator.clipboard || typeof navigator.clipboard.writeText !== 'function') {
+        throw new Error('Clipboard API unavailable');
+      }
+      await navigator.clipboard.writeText(text);
+      setCopyStatus('copied');
+    } catch {
+      setCopyStatus('error');
+    }
+    setTimeout(() => setCopyStatus('idle'), 2000);
   };
 
   const getConfidenceLevel = (confidence?: number) => {
@@ -82,8 +91,15 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
               <rect x="9" y="9" width="13" height="13" rx="2" ry="2" />
               <path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" />
             </svg>
-            {copied ? 'Copied!' : 'Copy'}
+            {copyStatus === 'copied' ? 'Copied!' : copyStatus === 'error' ? 'Copy Failed' : 'Copy'}
           </button>
+          <span className="sr-only" role="status" aria-live="polite">
+            {copyStatus === 'copied'
+              ? 'Transcript copied to clipboard'
+              : copyStatus === 'error'
+              ? 'Unable to copy transcript in this browser'
+              : ''}
+          </span>
           <button
             type="button"
             className="btn-ghost-sm"
@@ -109,7 +125,13 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
         </div>
       </div>
 
-      <div className="panel-body transcript-body" role="log" aria-live="polite">
+      <div
+        className="panel-body transcript-body"
+        role="log"
+        aria-live="polite"
+        aria-relevant="additions text"
+        aria-label="Live conversation transcript"
+      >
         {transcripts.length === 0 ? (
           <div className="empty-state">
             <svg
@@ -254,7 +276,12 @@ export const TranscriptPanel: React.FC<TranscriptPanelProps> = ({
 
             {/* Loading indicator when waiting on delayed backend response */}
             {isLoading && (
-              <div className="transcript-loading-skeleton" aria-label="Awaiting response from backend">
+              <div
+                className="transcript-loading-skeleton"
+                role="status"
+                aria-live="polite"
+                aria-label="Awaiting response from backend"
+              >
                 <span className="skeleton-dot" />
                 <span className="skeleton-dot" />
                 <span className="skeleton-dot" />

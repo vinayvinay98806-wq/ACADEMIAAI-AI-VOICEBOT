@@ -17,6 +17,62 @@ export interface VoiceControlPanelProps {
   onSimulatePrompt: (query: string, triggersAction?: boolean) => void;
   onToggleScreenContext?: () => void;
   onReconnect?: () => void;
+  onRequestMicPermission?: () => void;
+  onRetryMicPermission?: () => void;
+}
+
+function getPermissionDisplay(permission: MicrophoneCaptureStatus['permission'], error?: string | null) {
+  switch (permission) {
+    case 'granted':
+      return {
+        label: 'Granted',
+        description: 'Microphone permission granted. Audio capture is allowed.',
+        actionLabel: null,
+        isRetry: false,
+      };
+    case 'requesting':
+      return {
+        label: 'Requesting...',
+        description: 'Waiting for your browser to approve microphone access.',
+        actionLabel: null,
+        isRetry: false,
+      };
+    case 'denied':
+      return {
+        label: 'Denied',
+        description:
+          error ||
+          'Microphone access was denied. Allow microphone access in browser settings and retry.',
+        actionLabel: 'Retry Permission',
+        isRetry: true,
+      };
+    case 'unsupported':
+      return {
+        label: 'Unsupported',
+        description:
+          error ||
+          'Microphone capture is unsupported or unavailable in this browser/environment.',
+        actionLabel: null,
+        isRetry: false,
+      };
+    case 'error':
+      return {
+        label: 'Error',
+        description: error || 'An error occurred while accessing the microphone. Please retry.',
+        actionLabel: 'Retry Permission',
+        isRetry: true,
+      };
+    case 'not-requested':
+    case 'prompt':
+    default:
+      return {
+        label: 'Not Requested',
+        description:
+          'Microphone access has not been requested yet. Grant permission before live audio capture starts.',
+        actionLabel: 'Grant Mic Access',
+        isRetry: false,
+      };
+  }
 }
 
 export const VoiceControlPanel: React.FC<VoiceControlPanelProps> = ({
@@ -33,11 +89,23 @@ export const VoiceControlPanel: React.FC<VoiceControlPanelProps> = ({
   onSimulatePrompt,
   onToggleScreenContext,
   onReconnect,
+  onRequestMicPermission,
+  onRetryMicPermission,
 }) => {
   const isListening = voiceState === 'listening';
   const isPaused = voiceState === 'paused';
   const isBusy = voiceState === 'processing' || voiceState === 'responding' || isLoading;
   const isOffline = connectionStatus === 'offline';
+  const permissionKey = microphoneStatus.permission === 'prompt' ? 'not-requested' : microphoneStatus.permission;
+  const isMicBlocked =
+    permissionKey === 'requesting' ||
+    permissionKey === 'denied' ||
+    permissionKey === 'unsupported' ||
+    permissionKey === 'error';
+  const permDisplay = getPermissionDisplay(microphoneStatus.permission, microphoneStatus.permissionError);
+  const permissionActionHandler = permDisplay.isRetry
+    ? onRetryMicPermission ?? onRequestMicPermission
+    : onRequestMicPermission;
 
   return (
     <section className="panel voice-control-panel" aria-labelledby="voice-control-heading">
@@ -141,6 +209,31 @@ export const VoiceControlPanel: React.FC<VoiceControlPanelProps> = ({
           </div>
         </div>
 
+        {/* Microphone Permission Status Card */}
+        <div
+          className={`mic-permission-card perm-${permissionKey}`}
+          role={permissionKey === 'denied' || permissionKey === 'error' ? 'alert' : 'status'}
+          aria-live="polite"
+          aria-label={`Microphone permission status: ${permDisplay.label}`}
+        >
+          <div className="mic-permission-info">
+            <span className="mic-permission-title">
+              Microphone Permission: <strong>{permDisplay.label}</strong>
+            </span>
+            <p className="mic-permission-desc">{permDisplay.description}</p>
+          </div>
+          {permDisplay.actionLabel && permissionActionHandler && (
+            <button
+              type="button"
+              className="btn-mic-permission"
+              onClick={permissionActionHandler}
+              aria-label={permDisplay.actionLabel}
+            >
+              {permDisplay.actionLabel}
+            </button>
+          )}
+        </div>
+
         {/* Animated Waveform & Audio Meter */}
         <AudioWaveform voiceState={voiceState} audioLevel={audioLevel} />
 
@@ -152,7 +245,7 @@ export const VoiceControlPanel: React.FC<VoiceControlPanelProps> = ({
               type="button"
               className={`btn-voice-primary ${isListening ? 'active-pulse' : ''}`}
               onClick={onStartListening}
-              disabled={isListening || isBusy || isOffline}
+              disabled={isListening || isBusy || isOffline || isMicBlocked}
               aria-label="Start listening for voice input"
               aria-pressed={isListening}
             >

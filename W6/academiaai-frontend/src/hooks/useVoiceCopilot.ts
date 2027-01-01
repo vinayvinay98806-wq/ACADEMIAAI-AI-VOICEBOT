@@ -24,8 +24,14 @@ import {
   INITIAL_ACADEMIC_SOURCES,
 } from '../mock/mockData';
 import { copilotApi } from '../api/copilotApi';
+import { useMicrophonePermission } from './useMicrophonePermission';
 
 export function useVoiceCopilot() {
+  const apiConfig = copilotApi.getConfig();
+  const micPermission = useMicrophonePermission();
+  const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const reconnectRef = useRef<() => void>(() => {});
+
   // Voice & Session States (Week 2 Day 8-9: includes 'paused')
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [voiceState, setVoiceState] = useState<VoiceState>('idle');
@@ -57,11 +63,15 @@ export function useVoiceCopilot() {
   const [rawAudioLevel, setRawAudioLevel] = useState<number>(0);
   const [elapsedSeconds, setElapsedSeconds] = useState<number>(1420); // ~23 mins into session
 
-  // Clear pending stream timers on unmount
+  // Clear pending stream & reconnect timers on unmount so loading state never sticks
   useEffect(() => {
     return () => {
       if (activeStreamCancelRef.current) {
         activeStreamCancelRef.current();
+      }
+      if (reconnectTimerRef.current) {
+        clearTimeout(reconnectTimerRef.current);
+        reconnectTimerRef.current = null;
       }
     };
   }, []);
@@ -348,12 +358,13 @@ export function useVoiceCopilot() {
           }
         },
         onError: (err: Error) => {
+          setIsLoading(false);
           setErrorState({
             hasError: true,
             message: err.message,
             code: 'EVENT_STREAM_ERROR',
             timestamp: new Date().toLocaleTimeString(),
-            retryAction: () => reconnect(),
+            retryAction: () => reconnectRef.current(),
           });
         },
       });
@@ -375,13 +386,14 @@ export function useVoiceCopilot() {
       .catch((err) => {
         if (!mounted) return;
         const msg = err instanceof Error ? err.message : 'Session initialization failed';
+        setIsLoading(false);
         setConnectionStatus('offline');
         setErrorState({
           hasError: true,
           message: msg,
           code: 'SESSION_INIT_FAILED',
           timestamp: new Date().toLocaleTimeString(),
-          retryAction: () => reconnect(),
+          retryAction: () => reconnectRef.current(),
         });
       });
 
@@ -395,6 +407,7 @@ export function useVoiceCopilot() {
   }, [subscribeSession]);
 
   // Voice Controls: Start, Pause, Resume, Stop
+  // Enforces microphone permission guard: never starts real audio capture before permission is granted.
   const startListening = useCallback(() => {
     if (connectionStatus === 'offline') {
       addNotification(
@@ -409,10 +422,100 @@ export function useVoiceCopilot() {
       );
       return;
     }
+
+    if (micPermission.permission === 'requesting') {
+      addNotification(
+        'info',
+        'Microphone Permission Pending',
+        'Please respond to the browser microphone permission prompt before starting capture.'
+      );
+      return;
+    }
+
+    if (micPermission.permission === 'denied') {
+      addNotification(
+        'error',
+        'Microphone Access Denied',
+        micPermission.errorMessage ||
+          'Microphone permission was denied. Grant access in browser settings and retry.',
+        () => {
+          void micPermission.retryPermission().then((nextState) => {
+            if (nextState === 'granted') {
+              setErrorState(null);
+              setVoiceState('listening');
+            }
+          });
+        },
+        'Retry Permission'
+      );
+      return;
+    }
+
+    if (micPermission.permission === 'unsupported') {
+      addNotification(
+        'error',
+        'Microphone Unsupported',
+        micPermission.errorMessage ||
+          'Microphone capture is unavailable or unsupported in this environment.'
+      );
+      return;
+    }
+
+    if (micPermission.permission === 'error') {
+      addNotification(
+        'error',
+        'Microphone Error',
+        micPermission.errorMessage ||
+          'Unable to initialize microphone input. Please retry.',
+        () => {
+          void micPermission.retryPermission().then((nextState) => {
+            if (nextState === 'granted') {
+              setErrorState(null);
+              setVoiceState('listening');
+            }
+          });
+        },
+        'Retry'
+      );
+      return;
+    }
+
+    if (micPermission.permission === 'not-requested') {
+      if (micPermission.isSupported) {
+        void micPermission.requestPermission().then((nextState) => {
+          if (nextState === 'granted') {
+            setErrorState(null);
+            setVoiceState('listening');
+            addNotification(
+              'info',
+              'Microphone Active',
+              'Permission granted. Listening for speech input... (Press Pause or Stop to control session)'
+            );
+          } else {
+            addNotification(
+              'error',
+              'Audio Capture Blocked',
+              `Microphone permission state is "${nextState}". Audio capture was not started.`
+            );
+          }
+        });
+        return;
+      }
+
+      if (!apiConfig.mockMode) {
+        addNotification(
+          'error',
+          'Microphone Unavailable',
+          'Live microphone capture is unavailable because mediaDevices.getUserMedia is not supported.'
+        );
+        return;
+      }
+    }
+
     setErrorState(null);
     setVoiceState('listening');
     addNotification('info', 'Microphone Active', 'Listening for speech input... (Press Pause or Stop to control session)');
-  }, [connectionStatus, addNotification]);
+  }, [connectionStatus, micPermission, apiConfig.mockMode, addNotification]);
 
   const pauseListening = useCallback(() => {
     if (voiceState !== 'listening') return;
@@ -441,10 +544,11 @@ export function useVoiceCopilot() {
       activeStreamCancelRef.current();
       activeStreamCancelRef.current = null;
     }
+    micPermission.releaseStream();
     setVoiceState('idle');
     setRawAudioLevel(0);
     addNotification('info', 'Session Stopped', 'Voice session halted. Input stream closed.');
-  }, [voiceState, addNotification]);
+  }, [voiceState, micPermission, addNotification]);
 
   // Simulate specific voice prompt with live interim revisions
   const simulateVoicePrompt = useCallback(
@@ -802,10 +906,15 @@ export function useVoiceCopilot() {
   }, [voiceState, addNotification]);
 
   const reconnect = useCallback(() => {
+    if (reconnectTimerRef.current) {
+      clearTimeout(reconnectTimerRef.current);
+      reconnectTimerRef.current = null;
+    }
     setIsLoading(true);
     setConnectionStatus('reconnecting');
 
-    setTimeout(() => {
+    reconnectTimerRef.current = setTimeout(() => {
+      reconnectTimerRef.current = null;
       setConnectionStatus('connected');
       setErrorState(null);
       setIsLoading(false);
@@ -814,6 +923,37 @@ export function useVoiceCopilot() {
       subscribeSession(currentId);
     }, 800);
   }, [sessionId, subscribeSession, addNotification]);
+
+  useEffect(() => {
+    reconnectRef.current = reconnect;
+  }, [reconnect]);
+
+  // Demo Mode / QA helper: simulate a real backend timeout with safe loading reset and retry recovery
+  const simulateBackendTimeout = useCallback(() => {
+    if (reconnectTimerRef.current) {
+      clearTimeout(reconnectTimerRef.current);
+      reconnectTimerRef.current = null;
+    }
+    setIsLoading(false);
+    setConnectionStatus('offline');
+    if (voiceState === 'listening') {
+      setVoiceState('paused');
+    }
+    setErrorState({
+      hasError: true,
+      message: 'Backend request timed out after 5000ms. Session state preserved; click Retry to reconnect.',
+      code: 'TIMEOUT',
+      timestamp: new Date().toLocaleTimeString(),
+      retryAction: () => reconnectRef.current(),
+    });
+    addNotification(
+      'error',
+      'Request Timeout (Simulated)',
+      'Backend did not respond within 5000ms. Loading stopped safely — click Retry & Reconnect to recover.',
+      () => reconnectRef.current(),
+      'Retry & Reconnect'
+    );
+  }, [voiceState, addNotification]);
 
   const clearTranscripts = useCallback(() => {
     setTranscripts([]);
@@ -828,10 +968,13 @@ export function useVoiceCopilot() {
     deviceName: 'Studio Array Mic (Realtek HD, 48kHz)',
     sampleRate: 16000,
     channels: 1,
-    permission: 'granted',
+    permission: micPermission.permission,
+    permissionError: micPermission.errorMessage,
+    isSimulated: voiceState === 'listening' && !micPermission.hasActiveStream && apiConfig.mockMode,
   };
 
   return {
+    apiConfig,
     sessionId,
     voiceState,
     audioLevel,
@@ -843,10 +986,14 @@ export function useVoiceCopilot() {
     connectionStatus,
     toggleConnection,
     reconnect,
+    simulateBackendTimeout,
     isLoading,
     errorState,
     setErrorState,
     microphoneStatus,
+    requestMicrophonePermission: micPermission.requestPermission,
+    retryMicrophonePermission: micPermission.retryPermission,
+    releaseMicrophoneStream: micPermission.releaseStream,
     screenShareStatus,
     screenContext,
     toggleScreenContext,

@@ -1,147 +1,88 @@
-# AcademiaAI AI Voice Co-Pilot
-## Worker 6 (W6): Frontend & UX — Week 3 Implementation
+# AcademiaAI AI Voice Co-Pilot — W6 Frontend & UX (Weeks 1–4)
 
-This directory contains the **Week 3** frontend, backend integration, and workflow UX implementation for **Worker 6 (W6)** of the AcademiaAI AI Voice Co-Pilot project.
+Complete frontend, UX, live-backend adapter, automated testing, accessibility, and demo implementation for **Workstream W6 (Priya)** of the AcademiaAI AI Voice Co-Pilot project.
 
----
-
-### Week 3 Objectives & Deliverables
-
-1. **Live Backend Integration (Client & Session Lifecycle):**
-   - Implemented `LiveBackendClient` (`src/api/liveBackendClient.ts`) connecting the frontend directly to the W5 FastAPI session state machine (`/sessions/mock`, `/sessions/{id}`, `/sessions/{id}/transition`, `/sessions/{id}/events`).
-   - Environment-based configuration via `VITE_API_BASE_URL` (default `http://localhost:8000`) and `VITE_USE_MOCK` (default `true` for standalone sandbox execution).
-   - Session lifecycle handling: initialization, transitions (`active`, `paused`, `completed`, `failed`), and state synchronization.
-
-2. **Reconnection with Exponential Backoff & Cursor-Based Event Replay:**
-   - Real-time event stream subscription (`subscribeToEvents`).
-   - Disconnection detection switching status to `reconnecting`.
-   - Automatic reconnect with controlled exponential backoff (`calculateExponentialBackoff(attempt, initialMs=500, maxMs=8000)`) with bounded jitter.
-   - Cursor-based tracking of `lastEventId`.
-   - On reconnect, requests missed events since cursor (`GET /sessions/{sessionId}/events?since_id={lastEventId}`).
-   - Guarantees strict in-order chronological dispatch and **zero duplicate events** via `seenEventIds: Set<string>`.
-   - Subscription cleanup on unmount or session teardown.
-
-3. **Live Workflow Progress View:**
-   - Displays all workflow steps supplied by the backend.
-   - Fully supports all backend statuses:
-     - `pending`
-     - `running` (with active spinner and step badge)
-     - `completed` (with checkmark and duration)
-     - `failed` (with failure explanation and retry button)
-     - `awaiting_approval` (with human review alert notice)
-     - `rejected` (with execution blocked notice)
-     - `cancelled` (with cancellation tag)
-     - `skipped`
-   - Dynamically highlights active step and supports workflows with variable/dynamic numbers of steps.
-
-4. **Safe Human-in-the-Loop Approval & Rejection Dialog:**
-   - Modal displays: action title, description, risk level pill, impact warning, parameters table, execution safety guarantee, and decision note input.
-   - **CRITICAL SAFETY GUARANTEE:**
-     - Rejecting an action strictly calls the dedicated rejection endpoint (`submitRejection`), **NEVER** calling the execution target or approval endpoint!
-     - Rejected actions remain rejected and mark the workflow step as `rejected`/`blocked`.
-     - Duplicate submissions are prevented by disabling all buttons while a submission is in-flight.
-     - Rejection failures and network errors are displayed in a structured alert banner.
-     - Full keyboard accessibility: focus trapping within the dialog and `Escape` key dismissal.
-
-5. **Privacy Controls & Capture State Indicators:**
-   - **Screen Context strictly OFF by default:** Zero visual frames ingested until explicit user action.
-   - Visible ON/OFF toggle with immediate visual feedback and permission status.
-   - Transparently distinguishes synthetic demonstration fixtures (`Slide 14 OCR`) from live hardware.
-   - Privacy Shield active masking student PII.
-
-6. **Comprehensive Automated Test Suite:**
-   - 48 automated tests across 9 test suites using Vitest and React Testing Library.
-   - 100% test pass rate covering client integration, reconnect/replay, workflow UX, and approval safety.
-
-7. **Working Mock Backend Demonstration:**
-   - Interactive CLI demonstration script (`scripts/demo_week3.js` / `npm run demo:week3`).
+**Default Mode:** **Mock Mode (`VITE_USE_MOCK=true`)** — runs completely standalone with zero backend API keys or external services required.
 
 ---
 
-### Project Structure
+## Key Capabilities
 
-```text
-W6/
-├── academiaai-frontend/
-│   ├── public/
-│   ├── scripts/
-│   │   ├── demo_week2.js                 # Week 2 Terminal demonstration
-│   │   └── demo_week3.js                 # Week 3 Live Backend & Workflow demonstration
-│   ├── src/
-│   │   ├── __tests__/                     # Vitest + RTL test suites (48 passing tests)
-│   │   │   ├── ApprovalSafety.test.tsx    # Proves rejection execution safety
-│   │   │   ├── ContextSourcePanel.test.tsx# Tests privacy controls (OFF by default)
-│   │   │   ├── HeaderAndAlerts.test.tsx   # Tests top header & alerts
-│   │   │   ├── LiveBackendIntegration.test.ts # Tests client & session contract sync
-│   │   │   ├── ReconnectionAndReplay.test.ts # Tests backoff, cursor replay & deduplication
-│   │   │   ├── TranscriptPanel.test.tsx   # Tests live interim/final transcripts
-│   │   │   ├── VoiceControlPanel.test.tsx # Tests voice controls & capture badges
-│   │   │   ├── WorkflowUX.test.tsx        # Tests workflow view across all 8 statuses
-│   │   │   └── useVoiceCopilot.test.ts    # Tests copilot state transitions
-│   │   ├── api/
-│   │   │   ├── copilotApi.ts              # Typed API facade
-│   │   │   └── liveBackendClient.ts       # Live backend client & replay engine
-│   │   ├── components/
-│   │   │   ├── approval/
-│   │   │   │   ├── ActionApprovalModal.tsx # Safe approval/rejection modal
-│   │   │   │   └── PendingActionsList.tsx  # HITL sensitive actions & audit trail
-│   │   │   ├── context/
-│   │   │   │   └── ContextSourcePanel.tsx  # Grounded context & privacy controls
-│   │   │   ├── layout/
-│   │   │   │   ├── AlertBanner.tsx         # Notification toast stack
-│   │   │   │   └── Header.tsx              # Brand header & connection status
-│   │   │   ├── privacy/
-│   │   │   │   └── PrivacyPanel.tsx        # Privacy scope & shield toggle
-│   │   │   ├── transcript/
-│   │   │   │   ├── AIResponsePanel.tsx     # Grounded AI synthesis output
-│   │   │   │   └── TranscriptPanel.tsx     # In-place interim/final transcript view
-│   │   │   ├── voice/
-│   │   │   │   ├── AudioWaveform.tsx       # Live capture waveform animation
-│   │   │   │   └── VoiceControlPanel.tsx   # Session Start, Pause, Resume, Stop
-│   │   │   └── workflow/
-│   │   │       └── WorkflowTracker.tsx     # Live workflow pipeline progress view
-│   │   ├── hooks/
-│   │   │   └── useVoiceCopilot.ts         # Central copilot state management hook
-│   │   ├── mock/
-│   │   │   └── mockData.ts                # Grounded academic fixtures & contracts
-│   │   ├── styles/
-│   │   │   └── dashboard.css              # Glassmorphic dark dashboard theme
-│   │   ├── test/
-│   │   │   └── setup.ts                   # Jest-DOM matchers setup for Vitest
-│   │   ├── types/
-│   │   │   └── copilot.ts                 # TypeScript schemas & backend event contracts
-│   │   ├── App.tsx                        # Main 3-column responsive dashboard
-│   │   └── main.tsx                       # React 19 application entrypoint
-│   ├── package.json
-│   └── vite.config.ts
-├── README.md
-└── PULL_REQUEST.md
-```
+- **Week 1 Foundation (Hardened in Week 4):**
+  - Strongly typed REST client (`src/api/copilotApi.ts`) with env config (`VITE_USE_MOCK`, `VITE_API_BASE_URL`, `VITE_API_TIMEOUT_MS`, `VITE_API_MAX_RETRIES`), `AbortController` timeouts, exponential retry for transient errors, W5 error envelope parsing, and loading-state tracking.
+  - Deterministic, cleanly separated `MockApiAdapter` (`src/mock/mockApiAdapter.ts`).
+  - 6-state microphone permission lifecycle (`src/hooks/useMicrophonePermission.ts`): `not-requested`, `requesting`, `granted`, `denied`, `unsupported`, `error`, with retry support and `MediaStreamTrack` cleanup.
+  - Visible `MockModeBanner` reflecting actual runtime configuration.
+- **Week 2 Core UX:**
+  - Start, Pause, Resume, Stop voice controls with capture indicators.
+  - Live interim/final transcript segments with in-place revisions (`segment_id`), speaker attribution, timestamps, confidence pills, and safe clipboard copy.
+  - Context & Source panel with **screen context strictly OFF by default**, synthetic fixture labeling, and Privacy Shield toggle.
+- **Week 3 Integration & Workflow Safety:**
+  - `LiveBackendClient` (`src/api/liveBackendClient.ts`) with exponential backoff reconnection, cursor-based event replay (`lastEventId`), and duplicate filtering (`seenEventIds`).
+  - Live `WorkflowTracker` supporting all 8 backend statuses with semantic `role="progressbar"` and retry controls.
+  - Safe `ActionApprovalModal` with independent rejection path (**never** triggers execution), duplicate-click prevention, focus trapping, Escape dismissal, and **focus restoration** to trigger element.
+- **Week 4 Hardening, E2E, Accessibility & Demo:**
+  - Automated E2E user journeys (`src/__tests__/Week4E2E.test.tsx`): Normal Flow (Scenario A), Rejected Approval Safety (Scenario B), Backend Timeout Recovery & Dedup (Scenario C).
+  - Automated `axe-core` WCAG accessibility audit (`src/__tests__/Accessibility.test.tsx`): 0 critical/serious violations.
+  - Skip-to-content link, semantic `<header>`, `<nav>`, single `<main>`, live regions, accessible button names, and responsive layout fixes for `320px`, `375px`, `390px`, `768px`, `1024px`, and `1440px`.
+  - Interactive **Simulate Timeout** control in the header for repeatable failure/recovery demos.
+  - User-facing [TROUBLESHOOTING.md](TROUBLESHOOTING.md), [WEEK4_AUDIT.md](WEEK4_AUDIT.md), and [WEEK4_FINAL_REPORT.md](WEEK4_FINAL_REPORT.md).
 
 ---
 
-### Startup & Demonstration Commands
+## Quick Start (Clean Clone)
 
-#### 1. Run the Automated Test Suite (All 9 Suites / 48 Tests):
 ```bash
 cd academiaai-frontend
-npm test
-```
-
-#### 2. Run the Week 3 Mock Backend Demonstration:
-```bash
-cd academiaai-frontend
-npm run demo:week3
-```
-
-#### 3. Run the Development Server (Interactive UI):
-```bash
-cd academiaai-frontend
+npm install
 npm run dev
 ```
 
-#### 4. Build Production Bundle:
+Open `http://localhost:5173`. Mock Mode is active automatically — no `.env` file or API keys needed.
+
+To configure optional overrides locally, copy `.env.example` to `.env.local` (never commit `.env` files):
+
 ```bash
-cd academiaai-frontend
-npm run build
+VITE_USE_MOCK=true
+VITE_API_BASE_URL=http://localhost:8000
+VITE_API_TIMEOUT_MS=5000
+VITE_API_MAX_RETRIES=2
 ```
+
+---
+
+## Testing, Verification & Demo Commands
+
+Run inside `academiaai-frontend/`:
+
+```bash
+# Run all unit, component, E2E, and axe-core accessibility tests
+npm test
+
+# Run only Week 4 E2E journey tests (Scenarios A, B, C)
+npx vitest run src/__tests__/Week4E2E.test.tsx
+
+# Run only automated axe-core accessibility tests
+npx vitest run src/__tests__/Accessibility.test.tsx
+
+# Type-check & build production bundle
+npm run build
+
+# Lint codebase
+npm run lint
+
+# Run repeatable Week 4 CLI demo
+npm run demo:week4
+
+# Previous milestone demos
+npm run demo
+npm run demo:week3
+```
+
+---
+
+## Documentation Index
+
+- [WEEK4_AUDIT.md](WEEK4_AUDIT.md) — Baseline audit of Weeks 1–3, identified bugs (B1–B9), and Week 4 plan.
+- [WEEK4_FINAL_REPORT.md](WEEK4_FINAL_REPORT.md) — Verification results, accessibility report, build output, demo instructions, known limitations, and PR readiness.
+- [TROUBLESHOOTING.md](TROUBLESHOOTING.md) — Plain-language guide for resolving mic, backend, timeout, transcript, approval, and browser issues.

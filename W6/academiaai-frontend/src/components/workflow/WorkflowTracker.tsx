@@ -120,13 +120,24 @@ export const WorkflowTracker: React.FC<WorkflowTrackerProps> = ({ workflows, onR
                       </span>
                     )}
                   </div>
-                  <span className={`workflow-status-badge status-${wf.status}`}>
+                  <span
+                    className={`workflow-status-badge status-${wf.status}`}
+                    role="status"
+                    aria-live="polite"
+                  >
                     {wf.status.toUpperCase()}
                   </span>
                 </div>
 
                 {/* Progress bar */}
-                <div className="progress-bar-track" aria-hidden="true">
+                <div
+                  className="progress-bar-track"
+                  role="progressbar"
+                  aria-label={`${wf.title} progress`}
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  aria-valuenow={progressPercent}
+                >
                   <div
                     className={`progress-bar-fill fill-${wf.status}`}
                     style={{ width: `${progressPercent}%` }}
