@@ -253,6 +253,8 @@ class W2TranscriptionBridge:
 
         if isinstance(event, SpeechEndEvent):
             self._active_correlation_id = None
+            # Intentional VAD-gated silence between utterances is not a missing-chunk gap.
+            self._expected_sequence_id = None
             if self.flush_on_speech_end:
                 return self.flush_session(correlation_id=event.correlation_id)
             return []

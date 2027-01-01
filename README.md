@@ -226,6 +226,27 @@ Note on standalone W1 environment: `w2_stt` lives on `origin/feature/w2` and dep
 
 ---
 
+## Audio Release Readiness (Week 4, D22–D30)
+
+- **Capture State UI Indicator (`capture_state.py`)**: `CaptureState` (`RECORDING`, `PAUSED`, `STOPPED`) derived directly from `LifecycleState` and `RecoveryState` via `CaptureStateMonitor`.
+- **Privacy & No-Disk-Write Guarantee**: Default capture, buffering, recovery, cancellation, and profiling never persist audio to disk (`tests/test_audio/test_privacy.py`).
+- **Performance & Memory Profiling (`profiling.py`)**:
+  ```powershell
+  $env:PYTHONPATH="src"
+  python -m academiaai.audio.profiling --chunks 500
+  ```
+- **Stress Testing & Regression Fixtures**: `tests/test_audio/test_stress.py` and `tests/test_audio/fixtures.py` cover 1,000-chunk bounded-memory streams, backpressure policies, repeated disconnects, recovery exhaustion, and zero-recording fixtures.
+- **Offline Release Demo (`demo_week4.py`)**:
+  ```powershell
+  $env:PYTHONPATH="src"
+  python -m academiaai.audio.demo_week4
+  ```
+- **Documentation**:
+  - [Audio Device Troubleshooting Guide](docs/audio-device-troubleshooting.md)
+  - [W1 Week 4 Release Report](docs/w1-week4-release-report.md)
+
+---
+
 ## Limitations of Deterministic Mock VAD
 
 - **Energy Metric Baseline**: The current VAD calculates time-domain RMS energy across the raw PCM frame. It does not perform frequency-domain spectral analysis (e.g. FFT, spectral tilt, zero-crossing rate) or machine-learning feature extraction (e.g. Silero VAD, WebRTC VAD GMMs).

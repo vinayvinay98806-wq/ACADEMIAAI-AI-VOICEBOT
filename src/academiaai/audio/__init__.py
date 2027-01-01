@@ -7,6 +7,8 @@ Scope:
   bounded audio buffer, and stream pipeline integration.
 - Week 3: Normalized audio events (D15-D16), device-loss recovery & cancellation
   (D17-D18), W2 transcription bridge (D19-D20), and integrated pipeline.
+- Week 4: UI capture-state indicator, synthetic latency/memory profiling (D22-D24),
+  privacy verification, stress testing, and release readiness (D25-D30).
 """
 
 # Week 1 Exports
@@ -100,6 +102,19 @@ from .week3_pipeline import (
     IntegratedStepResult,
 )
 
+# Week 4 Exports
+from .capture_state import (
+    CaptureState,
+    CaptureStateMonitor,
+    derive_capture_state,
+)
+from .profiling import (
+    LatencyStats,
+    MemoryStats,
+    ProfileReport,
+    run_profile,
+)
+
 __all__ = [
     # Week 1
     "AudioChunk",
@@ -174,4 +189,12 @@ __all__ = [
     "IntegratedAudioPipeline",
     "IntegratedPipelineSummary",
     "IntegratedStepResult",
+    # Week 4 - Capture State & Profiling
+    "CaptureState",
+    "CaptureStateMonitor",
+    "derive_capture_state",
+    "LatencyStats",
+    "MemoryStats",
+    "ProfileReport",
+    "run_profile",
 ]

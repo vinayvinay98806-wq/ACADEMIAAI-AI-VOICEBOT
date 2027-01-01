@@ -189,6 +189,21 @@ class TestW2TranscriptionBridge(unittest.TestCase):
         self.assertEqual(stats.error_records[0].operation, "process_audio_chunk")
         self.assertEqual(stats.error_records[1].operation, "flush")
 
+    def test_inter_utterance_silence_does_not_report_false_gap(self) -> None:
+        source = FakeMicrophoneSource(signal_type=SignalType.SPEECH_LIKE, chunk_duration_ms=20.0, total_chunks=50)
+        vad = ThresholdVAD(energy_threshold=0.05, min_speech_duration_ms=20.0)
+        emitter = AudioEventEmitter(session_id="sess-two-utt")
+
+        w1_events = []
+        for chunk in source:
+            w1_events.extend(emitter.process_vad_result(vad.process_chunk(chunk)))
+        w1_events.extend(emitter.flush())
+
+        self.bridge.handle_events(w1_events)
+        stats = self.bridge.get_stats()
+        self.assertEqual(stats.sequence_gaps, 0)
+        self.assertEqual(stats.flushes_performed, 2)
+
 
 if __name__ == "__main__":
     unittest.main()
