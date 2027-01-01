@@ -2,11 +2,23 @@
 
 from datetime import datetime, timezone
 from typing import Dict
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class HealthResponse(BaseModel):
     """Health status response payload."""
+
+    model_config = ConfigDict(
+        json_schema_extra={
+            "example": {
+                "status": "healthy",
+                "timestamp": "2026-12-26T10:00:00+00:00",
+                "service": "Academiaai AI Voicebot Backend",
+                "version": "0.1.0",
+                "mode": "mock",
+            }
+        }
+    )
 
     status: str = Field(default="healthy", description="Service health indicator")
     timestamp: datetime = Field(
@@ -20,6 +32,25 @@ class HealthResponse(BaseModel):
 
 class ReadinessResponse(BaseModel):
     """Readiness status response payload."""
+
+    model_config = ConfigDict(
+        json_schema_extra={
+            "example": {
+                "status": "ready",
+                "timestamp": "2026-12-26T10:00:00+00:00",
+                "service": "Academiaai AI Voicebot Backend",
+                "dependencies": {
+                    "session_repository": "ready",
+                    "mock_provider": "ready",
+                    "audio_gateway": "ready",
+                    "transcription_gateway": "ready",
+                    "reasoning_gateway": "ready",
+                    "workflow_gateway": "ready",
+                    "event_stream": "ready",
+                },
+            }
+        }
+    )
 
     status: str = Field(default="ready", description="Readiness indicator for serving traffic")
     timestamp: datetime = Field(

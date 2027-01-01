@@ -117,3 +117,124 @@ async def test_repository_clear():
 
     await repo.clear()
     assert len(await repo.list_all()) == 0
+
+import asyncio
+
+
+@pytest.mark.asyncio
+async def test_concurrent_session_creation():
+    """Concurrent session creation should preserve every session."""
+    repo = InMemorySessionRepository()
+    now = datetime.now(timezone.utc)
+
+    sessions = [
+        Session(
+            session_id=f"concurrent-{i}",
+            user_id=f"user-{i}",
+            state=SessionState.ACTIVE,
+            created_at=now,
+            updated_at=now,
+        )
+        for i in range(50)
+    ]
+
+    await asyncio.wait_for(
+        asyncio.gather(*(repo.create(session) for session in sessions)),
+        timeout=5,
+    )
+
+    stored = await repo.list_all()
+    assert len(stored) == 50
+    assert {s.session_id for s in stored} == {
+        f"concurrent-{i}" for i in range(50)
+    }
+
+
+@pytest.mark.asyncio
+async def test_concurrent_events_keep_session_sequence_isolated():
+    """Concurrent events should retain independent session sequences."""
+    repo = InMemorySessionRepository()
+    now = datetime.now(timezone.utc)
+
+    async def add_events(session_id):
+        events = [
+            SessionEvent(
+                session_id=session_id,
+                event_type="concurrent.test",
+                payload={"index": i},
+                timestamp=now,
+            )
+            for i in range(25)
+        ]
+        return await asyncio.gather(
+            *(repo.add_event(session_id, event) for event in events)
+        )
+
+    results = await asyncio.wait_for(
+        asyncio.gather(
+            add_events("session-A"),
+            add_events("session-B"),
+        ),
+        timeout=5,
+    )
+
+    for session_id, inserted in zip(
+        ("session-A", "session-B"), results
+    ):
+        stored = await repo.get_events(session_id)
+        assert len(stored) == 25
+        assert all(event.session_id == session_id for event in stored)
+        assert sorted(event.sequence_number for event in inserted) == list(
+            range(1, 26)
+        )
+
+
+@pytest.mark.asyncio
+async def test_concurrent_session_subscribers_do_not_receive_other_events():
+    """Subscribers should receive only events from their own session."""
+    repo = InMemorySessionRepository()
+
+    _, queue_a = await repo.subscribe_and_replay("session-A")
+    _, queue_b = await repo.subscribe_and_replay("session-B")
+
+    try:
+        now = datetime.now(timezone.utc)
+
+        await asyncio.wait_for(
+            asyncio.gather(
+                repo.add_event(
+                    "session-A",
+                    SessionEvent(
+                        session_id="session-A",
+                        event_type="test.event",
+                        payload={"owner": "A"},
+                        timestamp=now,
+                    ),
+                ),
+                repo.add_event(
+                    "session-B",
+                    SessionEvent(
+                        session_id="session-B",
+                        event_type="test.event",
+                        payload={"owner": "B"},
+                        timestamp=now,
+                    ),
+                ),
+            ),
+            timeout=5,
+        )
+
+        event_a = await asyncio.wait_for(queue_a.get(), timeout=1)
+        event_b = await asyncio.wait_for(queue_b.get(), timeout=1)
+
+        assert event_a.session_id == "session-A"
+        assert event_a.payload["owner"] == "A"
+        assert event_b.session_id == "session-B"
+        assert event_b.payload["owner"] == "B"
+
+        assert queue_a.empty()
+        assert queue_b.empty()
+
+    finally:
+        await repo.unsubscribe_events("session-A", queue_a)
+        await repo.unsubscribe_events("session-B", queue_b)

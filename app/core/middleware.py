@@ -105,8 +105,10 @@ class RequestCorrelationMiddleware(BaseHTTPMiddleware):
 
         start_time = time.perf_counter()
         logger.info(
-            f"Incoming request: {request.method} {request.url.path} "
-            f"[client={request.client.host if request.client else 'unknown'}]"
+            "Incoming request: %s %s [client=%s]",
+            request.method,
+            request.url.path,
+            request.client.host if request.client else "unknown",
         )
 
         rate_limit_meta = None
@@ -152,15 +154,21 @@ class RequestCorrelationMiddleware(BaseHTTPMiddleware):
             response: Response = await call_next(request)
             duration_ms = round((time.perf_counter() - start_time) * 1000, 2)
             logger.info(
-                f"Completed request: {request.method} {request.url.path} "
-                f"status={response.status_code} duration={duration_ms}ms"
+                "Completed request: %s %s status=%s duration=%sms",
+                request.method,
+                request.url.path,
+                response.status_code,
+                duration_ms,
             )
 
         except PayloadTooLargeError as exc:
             duration_ms = round((time.perf_counter() - start_time) * 1000, 2)
             logger.warning(
-                f"Payload limit exceeded on {request.method} {request.url.path} "
-                f"after {duration_ms}ms: {exc.message}"
+                "Payload limit exceeded on %s %s after %sms [max_bytes=%s]",
+                request.method,
+                request.url.path,
+                duration_ms,
+                exc.details.get("max_bytes") if isinstance(exc.details, dict) else "unknown",
             )
             envelope = ErrorEnvelope(
                 success=False,
@@ -178,7 +186,7 @@ class RequestCorrelationMiddleware(BaseHTTPMiddleware):
 
         except UnauthorizedError as exc:
             duration_ms = round((time.perf_counter() - start_time) * 1000, 2)
-            logger.warning(f"Unauthorized access on {request.method} {request.url.path}")
+            logger.warning("Unauthorized access on %s %s", request.method, request.url.path)
             envelope = ErrorEnvelope(
                 success=False,
                 error=ErrorDetail(
@@ -196,7 +204,7 @@ class RequestCorrelationMiddleware(BaseHTTPMiddleware):
 
         except ForbiddenError as exc:
             duration_ms = round((time.perf_counter() - start_time) * 1000, 2)
-            logger.warning(f"Forbidden access on {request.method} {request.url.path}")
+            logger.warning("Forbidden access on %s %s", request.method, request.url.path)
             envelope = ErrorEnvelope(
                 success=False,
                 error=ErrorDetail(
@@ -213,7 +221,7 @@ class RequestCorrelationMiddleware(BaseHTTPMiddleware):
 
         except RateLimitExceededError as exc:
             duration_ms = round((time.perf_counter() - start_time) * 1000, 2)
-            logger.warning(f"Rate limit exceeded on {request.method} {request.url.path}")
+            logger.warning("Rate limit exceeded on %s %s", request.method, request.url.path)
             envelope = ErrorEnvelope(
                 success=False,
                 error=ErrorDetail(
@@ -237,8 +245,11 @@ class RequestCorrelationMiddleware(BaseHTTPMiddleware):
         except Exception as exc:
             duration_ms = round((time.perf_counter() - start_time) * 1000, 2)
             logger.error(
-                f"Unhandled error processing {request.method} {request.url.path} "
-                f"after {duration_ms}ms: {exc}"
+                "Unhandled error processing %s %s after %sms [error_type=%s]",
+                request.method,
+                request.url.path,
+                duration_ms,
+                exc.__class__.__name__,
             )
             raise
         finally:

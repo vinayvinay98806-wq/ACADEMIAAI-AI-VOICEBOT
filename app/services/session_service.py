@@ -1,8 +1,9 @@
 """Session lifecycle service orchestrating state transitions, expiry, and idempotency."""
 
+from contextlib import asynccontextmanager
 import uuid
 from datetime import datetime, timedelta, timezone
-from typing import List, Optional, Tuple
+from typing import AsyncIterator, List, Optional, Tuple
 from fastapi import Depends
 
 from app.config import Settings, get_settings
@@ -32,6 +33,17 @@ class SessionService:
     ) -> None:
         self.repository = repository
         self.settings = settings or get_settings()
+
+    @asynccontextmanager
+    async def _session_lock(self, session_id: str) -> AsyncIterator[None]:
+        """Serialize mutating operations per session when supported by the repository."""
+        get_lock = getattr(self.repository, "get_session_lock", None)
+        if callable(get_lock):
+            lock = await get_lock(session_id)
+            async with lock:
+                yield
+        else:
+            yield
 
     async def create_session(
         self,
@@ -102,7 +114,7 @@ class SessionService:
         )
 
         stored_event = await self.repository.add_event(session_id, event)
-        logger.info(f"Created session: {session_id} for user={user_id} with ttl={ttl}s")
+        logger.info("Created session: %s with ttl=%ss", session_id, ttl)
         return stored_session, stored_event
 
     async def get_session(
@@ -110,13 +122,28 @@ class SessionService:
     ) -> Session:
         """Retrieve session by ID, automatically evaluating expiry if requested."""
         session_id_ctx.set(session_id)
+        if not check_expiry:
+            session = await self.repository.get_by_id(session_id)
+            if not session:
+                raise SessionNotFoundError(session_id)
+            return session
+
+        async with self._session_lock(session_id):
+            return await self._get_session_unlocked(session_id, check_expiry=True)
+
+    async def _get_session_unlocked(
+        self, session_id: str, check_expiry: bool = True
+    ) -> Session:
+        """Retrieve session by ID while caller already holds the per-session lock."""
         session = await self.repository.get_by_id(session_id)
         if not session:
             raise SessionNotFoundError(session_id)
 
         if check_expiry and session.is_expired():
-            logger.info(f"Session {session_id} has passed expiry ({session.expires_at}). Triggering automatic expiry.")
-            session, _ = await self.expire_session(session_id, reason="Session TTL expired automatically")
+            logger.info("Session %s has passed expiry; triggering automatic expiry.", session_id)
+            session, _ = await self._expire_session_unlocked(
+                session_id, reason="Session TTL expired automatically"
+            )
 
         return session
 
@@ -137,117 +164,136 @@ class SessionService:
     ) -> Tuple[Session, Optional[SessionEvent]]:
         """Pause an active or idle session. Idempotent if already paused."""
         session_id_ctx.set(session_id)
-        session = await self.get_session(session_id, check_expiry=True)
+        async with self._session_lock(session_id):
+            session = await self._get_session_unlocked(session_id, check_expiry=True)
 
-        # Idempotency check: repeated calls do nothing
-        if session.state == SessionState.PAUSED:
-            logger.info(f"Session {session_id} already PAUSED; returning idempotently without duplicate event.")
-            return session, None
+            # Idempotency check: repeated calls do nothing
+            if session.state == SessionState.PAUSED:
+                logger.info(
+                    "Session %s already PAUSED; returning idempotently without duplicate event.",
+                    session_id,
+                )
+                return session, None
 
-        # Transition state (enforces validity, e.g. terminal state rejection)
-        session.transition_to(SessionState.PAUSED)
-        now = datetime.now(timezone.utc)
-        if reason:
-            session.metadata["pause_reason"] = reason
-        session.metadata["paused_at"] = now.isoformat()
+            # Transition state (enforces validity, e.g. terminal state rejection)
+            session.transition_to(SessionState.PAUSED)
+            now = datetime.now(timezone.utc)
+            if reason:
+                session.metadata["pause_reason"] = reason
+            session.metadata["paused_at"] = now.isoformat()
 
-        updated_session = await self.repository.update(session)
+            updated_session = await self.repository.update(session)
 
-        # Record lifecycle event
-        event = SessionEvent(
-            event_id=f"evt-pause-{uuid.uuid4().hex[:8]}",
-            session_id=session_id,
-            event_type="session.paused",
-            payload={
-                "reason": reason or "Session paused by user request",
-                "paused_at": now.isoformat(),
-            },
-            timestamp=now,
-        )
-        stored_event = await self.repository.add_event(session_id, event)
-        logger.info(f"Paused session {session_id}")
-        return updated_session, stored_event
+            # Record lifecycle event
+            event = SessionEvent(
+                event_id=f"evt-pause-{uuid.uuid4().hex[:8]}",
+                session_id=session_id,
+                event_type="session.paused",
+                payload={
+                    "reason": reason or "Session paused by user request",
+                    "paused_at": now.isoformat(),
+                },
+                timestamp=now,
+            )
+            stored_event = await self.repository.add_event(session_id, event)
+            logger.info("Paused session %s", session_id)
+            return updated_session, stored_event
 
     async def resume_session(
         self, session_id: str, reason: Optional[str] = None
     ) -> Tuple[Session, Optional[SessionEvent]]:
         """Resume a paused session. Idempotent if already active."""
         session_id_ctx.set(session_id)
-        session = await self.get_session(session_id, check_expiry=True)
+        async with self._session_lock(session_id):
+            session = await self._get_session_unlocked(session_id, check_expiry=True)
 
-        # Idempotency check: repeated calls do nothing
-        if session.state == SessionState.ACTIVE:
-            logger.info(f"Session {session_id} already ACTIVE; returning idempotently without duplicate event.")
-            return session, None
+            # Idempotency check: repeated calls do nothing
+            if session.state == SessionState.ACTIVE:
+                logger.info(
+                    "Session %s already ACTIVE; returning idempotently without duplicate event.",
+                    session_id,
+                )
+                return session, None
 
-        # Transition state (valid only from PAUSED or IDLE)
-        session.transition_to(SessionState.ACTIVE)
-        now = datetime.now(timezone.utc)
-        # Refresh expiry on resume
-        session.expires_at = now + timedelta(seconds=self.settings.session_ttl_seconds)
-        if reason:
-            session.metadata["resume_reason"] = reason
-        session.metadata["resumed_at"] = now.isoformat()
+            # Transition state (valid only from PAUSED or IDLE)
+            session.transition_to(SessionState.ACTIVE)
+            now = datetime.now(timezone.utc)
+            # Refresh expiry on resume
+            session.expires_at = now + timedelta(seconds=self.settings.session_ttl_seconds)
+            if reason:
+                session.metadata["resume_reason"] = reason
+            session.metadata["resumed_at"] = now.isoformat()
 
-        updated_session = await self.repository.update(session)
+            updated_session = await self.repository.update(session)
 
-        # Record lifecycle event
-        event = SessionEvent(
-            event_id=f"evt-resume-{uuid.uuid4().hex[:8]}",
-            session_id=session_id,
-            event_type="session.resumed",
-            payload={
-                "reason": reason or "Session resumed by user request",
-                "resumed_at": now.isoformat(),
-                "new_expires_at": session.expires_at.isoformat(),
-            },
-            timestamp=now,
-        )
-        stored_event = await self.repository.add_event(session_id, event)
-        logger.info(f"Resumed session {session_id}")
-        return updated_session, stored_event
+            # Record lifecycle event
+            event = SessionEvent(
+                event_id=f"evt-resume-{uuid.uuid4().hex[:8]}",
+                session_id=session_id,
+                event_type="session.resumed",
+                payload={
+                    "reason": reason or "Session resumed by user request",
+                    "resumed_at": now.isoformat(),
+                    "new_expires_at": session.expires_at.isoformat(),
+                },
+                timestamp=now,
+            )
+            stored_event = await self.repository.add_event(session_id, event)
+            logger.info("Resumed session %s", session_id)
+            return updated_session, stored_event
 
     async def stop_session(
         self, session_id: str, reason: Optional[str] = None
     ) -> Tuple[Session, Optional[SessionEvent]]:
         """Stop/complete a session. Idempotent if already completed."""
         session_id_ctx.set(session_id)
-        session = await self.get_session(session_id, check_expiry=True)
+        async with self._session_lock(session_id):
+            session = await self._get_session_unlocked(session_id, check_expiry=True)
 
-        # Idempotency check: repeated calls do nothing
-        if session.state == SessionState.COMPLETED:
-            logger.info(f"Session {session_id} already COMPLETED; returning idempotently without duplicate event.")
-            return session, None
+            # Idempotency check: repeated calls do nothing
+            if session.state == SessionState.COMPLETED:
+                logger.info(
+                    "Session %s already COMPLETED; returning idempotently without duplicate event.",
+                    session_id,
+                )
+                return session, None
 
-        # Transition state to COMPLETED
-        session.transition_to(SessionState.COMPLETED)
-        now = datetime.now(timezone.utc)
-        if reason:
-            session.metadata["stop_reason"] = reason
-        session.metadata["stopped_at"] = now.isoformat()
+            # Transition state to COMPLETED
+            session.transition_to(SessionState.COMPLETED)
+            now = datetime.now(timezone.utc)
+            if reason:
+                session.metadata["stop_reason"] = reason
+            session.metadata["stopped_at"] = now.isoformat()
 
-        updated_session = await self.repository.update(session)
+            updated_session = await self.repository.update(session)
 
-        # Record lifecycle event
-        event = SessionEvent(
-            event_id=f"evt-stop-{uuid.uuid4().hex[:8]}",
-            session_id=session_id,
-            event_type="session.stopped",
-            payload={
-                "reason": reason or "Session terminated by user request",
-                "stopped_at": now.isoformat(),
-            },
-            timestamp=now,
-        )
-        stored_event = await self.repository.add_event(session_id, event)
-        logger.info(f"Stopped session {session_id}")
-        return updated_session, stored_event
+            # Record lifecycle event
+            event = SessionEvent(
+                event_id=f"evt-stop-{uuid.uuid4().hex[:8]}",
+                session_id=session_id,
+                event_type="session.stopped",
+                payload={
+                    "reason": reason or "Session terminated by user request",
+                    "stopped_at": now.isoformat(),
+                },
+                timestamp=now,
+            )
+            stored_event = await self.repository.add_event(session_id, event)
+            logger.info("Stopped session %s", session_id)
+            return updated_session, stored_event
 
     async def expire_session(
         self, session_id: str, reason: Optional[str] = None
     ) -> Tuple[Session, Optional[SessionEvent]]:
         """Explicitly or automatically expire a session. Idempotent if already expired."""
         session_id_ctx.set(session_id)
+        async with self._session_lock(session_id):
+            return await self._expire_session_unlocked(session_id, reason=reason)
+
+    async def _expire_session_unlocked(
+        self, session_id: str, reason: Optional[str] = None
+    ) -> Tuple[Session, Optional[SessionEvent]]:
+        """Internal expire helper called while holding the per-session lock."""
         # Avoid recursive auto-expiry check
         session = await self.repository.get_by_id(session_id)
         if not session:
@@ -255,7 +301,10 @@ class SessionService:
 
         # Idempotency check: repeated calls do nothing
         if session.state == SessionState.EXPIRED:
-            logger.info(f"Session {session_id} already EXPIRED; returning idempotently without duplicate event.")
+            logger.info(
+                "Session %s already EXPIRED; returning idempotently without duplicate event.",
+                session_id,
+            )
             return session, None
 
         # Transition state to EXPIRED
@@ -279,7 +328,7 @@ class SessionService:
             timestamp=now,
         )
         stored_event = await self.repository.add_event(session_id, event)
-        logger.info(f"Expired session {session_id}")
+        logger.info("Expired session %s", session_id)
         return updated_session, stored_event
 
     async def transition_state(
@@ -300,29 +349,30 @@ class SessionService:
 
         # Other direct transitions (e.g. to IDLE or FAILED)
         session_id_ctx.set(session_id)
-        session = await self.get_session(session_id, check_expiry=True)
+        async with self._session_lock(session_id):
+            session = await self._get_session_unlocked(session_id, check_expiry=True)
 
-        if session.state == target_state:
-            return session, None
+            if session.state == target_state:
+                return session, None
 
-        prev_state = session.state.value
-        session.transition_to(target_state)
-        now = datetime.now(timezone.utc)
-        updated_session = await self.repository.update(session)
+            prev_state = session.state.value
+            session.transition_to(target_state)
+            now = datetime.now(timezone.utc)
+            updated_session = await self.repository.update(session)
 
-        event = SessionEvent(
-            event_id=f"evt-trans-{uuid.uuid4().hex[:8]}",
-            session_id=session_id,
-            event_type="session.state_changed",
-            payload={
-                "previous_state": prev_state,
-                "new_state": target_state.value,
-                "reason": reason,
-            },
-            timestamp=now,
-        )
-        stored_event = await self.repository.add_event(session_id, event)
-        return updated_session, stored_event
+            event = SessionEvent(
+                event_id=f"evt-trans-{uuid.uuid4().hex[:8]}",
+                session_id=session_id,
+                event_type="session.state_changed",
+                payload={
+                    "previous_state": prev_state,
+                    "new_state": target_state.value,
+                    "reason": reason,
+                },
+                timestamp=now,
+            )
+            stored_event = await self.repository.add_event(session_id, event)
+            return updated_session, stored_event
 
 
 def get_session_service(

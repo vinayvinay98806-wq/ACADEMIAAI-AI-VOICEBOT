@@ -64,7 +64,10 @@ class W1AudioAdapter(AudioGatewayProtocol):
                 metadata={"provider": "W1_AudioPipeline"},
             )
         except Exception as exc:
-            logger.warning(f"Error invoking W1 Audio module: {exc}; falling back to mock.")
+            logger.warning(
+                "Error invoking W1 Audio module [error_type=%s]; falling back to mock.",
+                exc.__class__.__name__,
+            )
             return await self._fallback.capture_chunk(session_id, sequence_number, signal_type)
 
     async def check_health(self) -> Dict[str, Any]:
@@ -112,7 +115,10 @@ class W2TranscriptionAdapter(TranscriptionGatewayProtocol):
                 metadata={"provider": "W2_STT"},
             )
         except Exception as exc:
-            logger.warning(f"Error invoking W2 STT module: {exc}; falling back to mock.")
+            logger.warning(
+                "Error invoking W2 STT module [error_type=%s]; falling back to mock.",
+                exc.__class__.__name__,
+            )
             return await self._fallback.transcribe(audio_chunk, session_id, language)
 
     async def check_health(self) -> Dict[str, Any]:
@@ -166,7 +172,10 @@ class W3ReasoningAdapter(ReasoningGatewayProtocol):
                 metadata={"provider": "W3_ContextReasoning"},
             )
         except Exception as exc:
-            logger.warning(f"Error invoking W3 Reasoning module: {exc}; falling back to mock.")
+            logger.warning(
+                "Error invoking W3 Reasoning module [error_type=%s]; falling back to mock.",
+                exc.__class__.__name__,
+            )
             return await self._fallback.reason(query, session_id, context)
 
     async def check_health(self) -> Dict[str, Any]:
@@ -216,7 +225,10 @@ class W4WorkflowAdapter(WorkflowGatewayProtocol):
                 metadata={"provider": "W4_AgenticWorkflow"},
             )
         except Exception as exc:
-            logger.warning(f"Error invoking W4 Workflow module: {exc}; falling back to mock.")
+            logger.warning(
+                "Error invoking W4 Workflow module [error_type=%s]; falling back to mock.",
+                exc.__class__.__name__,
+            )
             return await self._fallback.execute_plan(goal, session_id, steps)
 
     async def check_health(self) -> Dict[str, Any]:

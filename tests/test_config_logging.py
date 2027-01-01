@@ -119,3 +119,44 @@ def test_correlation_id_propagation_across_lifecycle(client: TestClient):
     assert pause_res.status_code == 200
     assert pause_res.headers.get("X-Request-ID") == "test-req-abc-456"
     assert pause_res.headers.get("X-Correlation-ID") == "test-corr-xyz-789"
+
+def test_log_filter_redacts_formatted_arguments():
+    """Verify secrets passed through logging format arguments are redacted."""
+    record = logging.LogRecord(
+        name="academiaai.test",
+        level=logging.WARNING,
+        pathname="test.py",
+        lineno=1,
+        msg="Request failed with token=%s",
+        args=("super-secret-token-123",),
+        exc_info=None,
+    )
+
+    RequestContextFilter().filter(record)
+
+    assert "super-secret-token-123" not in record.getMessage()
+    assert "***REDACTED***" in record.getMessage()
+
+
+@pytest.mark.parametrize(
+    "raw_message",
+    [
+        "audio_base64=VERY_SECRET_AUDIO_DATA",
+        "transcript=PRIVATE_TRANSCRIPT_CONTENT",
+        "screen_payload=PRIVATE_SCREEN_CONTENT",
+        "api_key=super-secret-api-key",
+        "token=super-secret-token",
+        "sk-123456789012345678901234",
+    ],
+)
+def test_log_filter_redacts_sensitive_payloads(raw_message):
+    """Verify sensitive payloads and credentials are not exposed in logs."""
+    sanitized = RequestContextFilter.sanitize_sensitive_data(raw_message)
+
+    assert sanitized != raw_message
+    assert "VERY_SECRET_AUDIO_DATA" not in sanitized
+    assert "PRIVATE_TRANSCRIPT_CONTENT" not in sanitized
+    assert "PRIVATE_SCREEN_CONTENT" not in sanitized
+    assert "super-secret-api-key" not in sanitized
+    assert "super-secret-token" not in sanitized
+    assert "123456789012345678901234" not in sanitized

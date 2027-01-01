@@ -16,7 +16,17 @@ class InMemorySessionRepository(BaseSessionRepository):
         self._events: Dict[str, List[SessionEvent]] = {}
         self._subscribers: Dict[str, List[asyncio.Queue[SessionEvent]]] = {}
         self._overflowed_queues: Dict[str, Set[asyncio.Queue[SessionEvent]]] = {}
+        self._session_locks: Dict[str, asyncio.Lock] = {}
         self._lock = asyncio.Lock()
+
+    async def get_session_lock(self, session_id: str) -> asyncio.Lock:
+        """Return a per-session asyncio.Lock to serialize concurrent lifecycle transitions."""
+        async with self._lock:
+            lock = self._session_locks.get(session_id)
+            if lock is None:
+                lock = asyncio.Lock()
+                self._session_locks[session_id] = lock
+            return lock
 
     async def create(self, session: Session) -> Session:
         """Store a new session."""
@@ -29,7 +39,11 @@ class InMemorySessionRepository(BaseSessionRepository):
                 self._subscribers[session.session_id] = []
             if session.session_id not in self._overflowed_queues:
                 self._overflowed_queues[session.session_id] = set()
-            logger.info(f"Session stored in memory: {session.session_id} [state={session.state.value}]")
+            logger.info(
+                "Session stored in memory: %s [state=%s]",
+                session.session_id,
+                session.state.value,
+            )
             return stored.model_copy(deep=True)
 
     async def get_by_id(self, session_id: str) -> Optional[Session]:
@@ -47,7 +61,11 @@ class InMemorySessionRepository(BaseSessionRepository):
                 raise KeyError(f"Session {session.session_id} not found for update")
             updated = session.model_copy(deep=True)
             self._sessions[session.session_id] = updated
-            logger.info(f"Session updated: {session.session_id} [state={session.state.value}]")
+            logger.info(
+                "Session updated: %s [state=%s]",
+                session.session_id,
+                session.state.value,
+            )
             return updated.model_copy(deep=True)
 
     async def list_all(self) -> List[Session]:
@@ -58,6 +76,11 @@ class InMemorySessionRepository(BaseSessionRepository):
     async def add_event(self, session_id: str, event: SessionEvent) -> SessionEvent:
         """Append an event to a session and notify active subscriber queues."""
         async with self._lock:
+            if event.session_id != session_id:
+                raise ValueError(
+                    f"Event session_id '{event.session_id}' does not match target session '{session_id}'."
+                )
+
             if session_id not in self._events:
                 self._events[session_id] = []
             if session_id not in self._subscribers:
@@ -70,17 +93,23 @@ class InMemorySessionRepository(BaseSessionRepository):
             event_copy.sequence_number = len(self._events[session_id]) + 1
             self._events[session_id].append(event_copy)
             logger.info(
-                f"Event added for session {session_id}: {event.event_type} "
-                f"[id={event.event_id}, seq={event_copy.sequence_number}]"
+                "Event added for session %s: %s [id=%s, seq=%s]",
+                session_id,
+                event.event_type,
+                event.event_id,
+                event_copy.sequence_number,
             )
 
             # Broadcast to live subscribers
             queues = self._subscribers.get(session_id, [])
             for q in list(queues):
                 try:
-                    q.put_nowait(event_copy)
+                    q.put_nowait(event_copy.model_copy(deep=True))
                 except asyncio.QueueFull:
-                    logger.warning(f"Subscriber queue full for session {session_id}; marking overflow.")
+                    logger.warning(
+                        "Subscriber queue full for session %s; marking overflow.",
+                        session_id,
+                    )
                     self._overflowed_queues[session_id].add(q)
 
             return event_copy.model_copy(deep=True)
@@ -91,13 +120,14 @@ class InMemorySessionRepository(BaseSessionRepository):
         """Retrieve events for a session, optionally after a specified event ID."""
         async with self._lock:
             events = self._events.get(session_id, [])
-            if not since_event_id:
+            cursor = since_event_id.strip() if isinstance(since_event_id, str) else None
+            if not cursor:
                 return [e.model_copy(deep=True) for e in events]
 
             # Find position of since_event_id
             idx = -1
             for i, evt in enumerate(events):
-                if evt.event_id == since_event_id:
+                if evt.event_id == cursor:
                     idx = i
                     break
 
@@ -116,7 +146,7 @@ class InMemorySessionRepository(BaseSessionRepository):
                 self._overflowed_queues[session_id] = set()
             q: asyncio.Queue[SessionEvent] = asyncio.Queue(maxsize=100)
             self._subscribers[session_id].append(q)
-            logger.info(f"Subscriber connected to session {session_id}")
+            logger.info("Subscriber connected to session %s", session_id)
             return q
 
     async def unsubscribe_events(
@@ -127,10 +157,10 @@ class InMemorySessionRepository(BaseSessionRepository):
             if session_id in self._subscribers:
                 try:
                     self._subscribers[session_id].remove(queue)
-                    logger.info(f"Subscriber disconnected from session {session_id}")
+                    logger.info("Subscriber disconnected from session %s", session_id)
                 except ValueError:
                     pass
-            if session_id in self._overflowed_queues and queue in self._overflowed_queues[session_id]:
+            if session_id in self._overflowed_queues:
                 self._overflowed_queues[session_id].discard(queue)
 
     async def subscribe_and_replay(
@@ -155,6 +185,7 @@ class InMemorySessionRepository(BaseSessionRepository):
 
             events = self._events.get(session_id, [])
             historical: List[SessionEvent] = []
+            cursor = since_event_id.strip() if isinstance(since_event_id, str) else None
 
             if since_seq is not None:
                 historical = [
@@ -162,10 +193,10 @@ class InMemorySessionRepository(BaseSessionRepository):
                     for e in events
                     if (e.sequence_number or 0) > since_seq
                 ]
-            elif since_event_id is not None:
+            elif cursor:
                 idx = -1
                 for i, evt in enumerate(events):
-                    if evt.event_id == since_event_id:
+                    if evt.event_id == cursor:
                         idx = i
                         break
                 if idx != -1:
@@ -176,8 +207,9 @@ class InMemorySessionRepository(BaseSessionRepository):
                 historical = [e.model_copy(deep=True) for e in events]
 
             logger.info(
-                f"Atomic subscribe_and_replay for {session_id}: "
-                f"captured {len(historical)} historical events under lock."
+                "Atomic subscribe_and_replay for %s: captured %s historical events under lock.",
+                session_id,
+                len(historical),
             )
             return historical, q
 
@@ -193,6 +225,7 @@ class InMemorySessionRepository(BaseSessionRepository):
             self._events.clear()
             self._subscribers.clear()
             self._overflowed_queues.clear()
+            self._session_locks.clear()
             logger.info("In-memory repository cleared.")
 
 

@@ -4,7 +4,7 @@ import asyncio
 import time
 from typing import Any, Dict
 from fastapi import APIRouter, Depends, status
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from app.config import Settings, get_settings
 from app.gateways.factory import (
@@ -30,6 +30,70 @@ router = APIRouter(tags=["Health & Readiness"])
 
 class AggregatedHealthResponse(BaseModel):
     """Detailed component health aggregation report."""
+
+    model_config = ConfigDict(
+        json_schema_extra={
+            "example": {
+                "status": "ready",
+                "timestamp": "2026-12-26T10:00:00+00:00",
+                "service": "Academiaai AI Voicebot Backend",
+                "summary": {
+                    "overall_status": "ready",
+                    "total_components": 12,
+                    "healthy_count": 12,
+                    "degraded_count": 0,
+                },
+                "components": {
+                    "w5_backend": {
+                        "status": "ready",
+                        "version": "0.1.0",
+                        "mode": "mock",
+                        "latency_ms": 0.0,
+                        "adapter_type": "internal",
+                    },
+                    "session_repository": {
+                        "status": "ready",
+                        "latency_ms": 0.0,
+                        "adapter_type": "in_memory",
+                    },
+                    "audio_gateway": {
+                        "status": "ready",
+                        "provider": "MockAudioGatewayAdapter",
+                        "adapter_type": "mock",
+                        "sample_rate_hz": 16000,
+                        "vad": "deterministic_threshold",
+                        "latency_ms": 0.12,
+                    },
+                    "transcription_gateway": {
+                        "status": "ready",
+                        "provider": "MockTranscriptionGatewayAdapter",
+                        "adapter_type": "mock",
+                        "supported_languages": ["en-US", "es-ES", "hi-IN"],
+                        "latency_ms": 0.09,
+                    },
+                    "reasoning_gateway": {
+                        "status": "ready",
+                        "provider": "MockReasoningGatewayAdapter",
+                        "adapter_type": "mock",
+                        "model_version": "v1.2-deterministic",
+                        "latency_ms": 0.08,
+                    },
+                    "workflow_gateway": {
+                        "status": "ready",
+                        "provider": "MockWorkflowGatewayAdapter",
+                        "adapter_type": "mock",
+                        "tool_registry": ["academic_lookup", "student_status_update"],
+                        "latency_ms": 0.07,
+                    },
+                    "event_stream": {
+                        "status": "ready",
+                        "latency_ms": 0.0,
+                        "adapter_type": "internal",
+                    },
+                },
+            }
+        }
+    )
 
     status: str = Field(..., description="Overall health status: ready, degraded, or not_ready")
     timestamp: str = Field(..., description="UTC ISO timestamp of the health inspection")
@@ -59,7 +123,7 @@ async def _probe_component(name: str, coro, timeout_seconds: float = 1.5) -> Dic
         latency_ms = round((time.perf_counter() - start) * 1000, 2)
         return {
             "status": "unavailable",
-            "error": str(exc),
+            "error": f"{name} probe failed ({exc.__class__.__name__})",
             "latency_ms": latency_ms,
             "adapter_type": "unknown",
         }
@@ -71,6 +135,22 @@ async def _probe_component(name: str, coro, timeout_seconds: float = 1.5) -> Dic
     status_code=status.HTTP_200_OK,
     summary="Service Liveness Check",
     description="Returns lightweight process health status, runtime mode, and version.",
+    responses={
+        200: {
+            "description": "Service process is alive and healthy.",
+            "content": {
+                "application/json": {
+                    "example": {
+                        "status": "healthy",
+                        "timestamp": "2026-12-26T10:00:00+00:00",
+                        "service": "Academiaai AI Voicebot Backend",
+                        "version": "0.1.0",
+                        "mode": "mock",
+                    }
+                }
+            },
+        }
+    },
 )
 async def health_check(
     settings: Settings = Depends(get_settings),
@@ -90,6 +170,51 @@ async def health_check(
     status_code=status.HTTP_200_OK,
     summary="Service Readiness Probe with Component Aggregation",
     description="Aggregates component readiness across all module gateways and repository.",
+    responses={
+        200: {
+            "description": "Aggregated readiness status across repository and gateways.",
+            "content": {
+                "application/json": {
+                    "examples": {
+                        "ready": {
+                            "summary": "All dependencies ready",
+                            "value": {
+                                "status": "ready",
+                                "timestamp": "2026-12-26T10:00:00+00:00",
+                                "service": "Academiaai AI Voicebot Backend",
+                                "dependencies": {
+                                    "session_repository": "ready",
+                                    "mock_provider": "ready",
+                                    "audio_gateway": "ready",
+                                    "transcription_gateway": "ready",
+                                    "reasoning_gateway": "ready",
+                                    "workflow_gateway": "ready",
+                                    "event_stream": "ready",
+                                },
+                            },
+                        },
+                        "degraded": {
+                            "summary": "One gateway degraded",
+                            "value": {
+                                "status": "degraded",
+                                "timestamp": "2026-12-26T10:00:00+00:00",
+                                "service": "Academiaai AI Voicebot Backend",
+                                "dependencies": {
+                                    "session_repository": "ready",
+                                    "mock_provider": "ready",
+                                    "audio_gateway": "ready",
+                                    "transcription_gateway": "ready",
+                                    "reasoning_gateway": "degraded",
+                                    "workflow_gateway": "ready",
+                                    "event_stream": "ready",
+                                },
+                            },
+                        },
+                    }
+                }
+            },
+        }
+    },
 )
 async def readiness_check(
     settings: Settings = Depends(get_settings),
@@ -145,6 +270,46 @@ async def readiness_check(
     status_code=status.HTTP_200_OK,
     summary="Detailed Aggregated Component Health",
     description="Returns detailed diagnostics for all internal subsystems and gateway adapters.",
+    responses={
+        200: {
+            "description": "Component-level diagnostic breakdown and summary counters.",
+            "content": {
+                "application/json": {
+                    "example": {
+                        "status": "ready",
+                        "timestamp": "2026-12-26T10:00:00+00:00",
+                        "service": "Academiaai AI Voicebot Backend",
+                        "summary": {
+                            "overall_status": "ready",
+                            "total_components": 12,
+                            "healthy_count": 12,
+                            "degraded_count": 0,
+                        },
+                        "components": {
+                            "w5_backend": {
+                                "status": "ready",
+                                "version": "0.1.0",
+                                "mode": "mock",
+                                "latency_ms": 0.0,
+                                "adapter_type": "internal",
+                            },
+                            "session_repository": {
+                                "status": "ready",
+                                "latency_ms": 0.0,
+                                "adapter_type": "in_memory",
+                            },
+                            "audio_gateway": {
+                                "status": "ready",
+                                "provider": "MockAudioGatewayAdapter",
+                                "adapter_type": "mock",
+                                "latency_ms": 0.12,
+                            },
+                        },
+                    }
+                }
+            },
+        }
+    },
 )
 async def aggregated_health(
     settings: Settings = Depends(get_settings),

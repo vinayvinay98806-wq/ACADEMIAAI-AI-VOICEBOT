@@ -111,8 +111,11 @@ class GatewayCoordinator:
         emitted_event_ids: List[str] = []
 
         logger.info(
-            f"Starting gateway interaction pipeline for session {session_id} "
-            f"[req_id={request_id}, corr_id={correlation_id}, timeout={effective_timeout}s]"
+            "Starting gateway interaction pipeline for session %s [req_id=%s, corr_id=%s, timeout=%ss]",
+            session_id,
+            request_id,
+            correlation_id,
+            effective_timeout,
         )
 
         try:
@@ -246,8 +249,9 @@ class GatewayCoordinator:
             emitted_event_ids.append(summary_evt.event_id)
 
             logger.info(
-                f"Completed gateway interaction pipeline for session {session_id} "
-                f"[events_emitted={len(emitted_event_ids)}]"
+                "Completed gateway interaction pipeline for session %s [events_emitted=%s]",
+                session_id,
+                len(emitted_event_ids),
             )
 
             return GatewayPipelineResult(
@@ -262,8 +266,12 @@ class GatewayCoordinator:
             )
 
         except Exception as exc:
-            # Record failure in session event log for observability
-            logger.error(f"Gateway interaction pipeline failed for session {session_id}: {exc}")
+            # Record failure in session event log for observability without exposing raw exception text in logs
+            logger.error(
+                "Gateway interaction pipeline failed for session %s [error_type=%s]",
+                session_id,
+                exc.__class__.__name__,
+            )
             fail_evt = await self._emit_event(
                 session_id=session_id,
                 event_type="gateway.interaction_failed",

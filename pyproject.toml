@@ -35,5 +35,6 @@ w3_context_reasoning = ["prompts/v1/*.txt", "prompts/v1/*.json"]
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 testpaths = ["tests"]
+pythonpath = [".", "src"]
 python_files = ["test_*.py"]
 python_functions = ["test_*"]

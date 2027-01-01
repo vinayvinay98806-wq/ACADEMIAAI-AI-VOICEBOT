@@ -76,6 +76,3 @@ async def verify_authorization(
         raise ForbiddenError(message="Invalid authentication credentials.")
 
     return True
-
-
-    return True

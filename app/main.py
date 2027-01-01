@@ -44,7 +44,8 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
         title=app_settings.app_name,
         description=(
             "Academiaai AI Voicebot Backend - Team SDE 7\n"
-            "Workstream W5: Backend, Sessions and Observability (Week 3 Gateways, Replay, Auth & Integration)"
+            "Workstream W5: Backend, Sessions and Observability "
+            "(Week 4: Concurrency Hardening, Log Hygiene, OpenAPI Examples & Runbook)"
         ),
         version=app_settings.version,
         lifespan=lifespan,
@@ -154,7 +155,12 @@ def create_app(settings: Optional[Settings] = None) -> FastAPI:
     async def unhandled_exception_handler(request: Request, exc: Exception) -> JSONResponse:
         """Catch-all handler for unhandled exceptions to prevent leaking stack traces."""
         request_id = getattr(request.state, "request_id", None)
-        logger.exception(f"Unhandled exception on {request.method} {request.url.path}: {exc}")
+        logger.error(
+            "Unhandled exception on %s %s [error_type=%s]",
+            request.method,
+            request.url.path,
+            exc.__class__.__name__,
+        )
 
         envelope = ErrorEnvelope(
             success=False,
