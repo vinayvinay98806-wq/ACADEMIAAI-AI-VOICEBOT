@@ -13,14 +13,22 @@ from .schemas import (
     SourceReference,
     ReasoningRequest,
     ReasoningResult,
+    Observation,
+    WorkflowProposal,
 )
 from .validation import (
     ValidationError,
     InvalidRequestError,
     InvalidResultError,
     GroundingError,
+    InvalidObservationError,
+    InvalidProposalError,
+    ALLOWED_PROPOSAL_STATUSES,
+    ALLOWED_PROPOSED_ACTIONS,
     validate_request,
     validate_result,
+    validate_observation,
+    validate_workflow_proposal,
 )
 from .engine import DeterministicMockReasoningEngine
 from .prompts.manager import PromptManager, RenderedPrompt
@@ -69,6 +77,25 @@ from .llm_adapter import (
     MaxRetriesExceededError,
 )
 from .pipeline import ContextReasoningPipeline
+from .observations import (
+    ObservationPipelineConfig,
+    ObservationIngestResult,
+    TrustworthyObservationPipeline,
+    compute_content_fingerprint,
+)
+from .security import (
+    SecurityValidationError,
+    detect_prompt_injection,
+    extract_safe_evidence_text,
+    validate_output_safety,
+)
+from .workflow import (
+    WorkflowHandoffError,
+    WorkflowHandoffResult,
+    WorkflowHandoffAdapter,
+    MockWorkflowHandoffAdapter,
+    build_workflow_proposal,
+)
 from .clock import (
     TimeProvider,
     get_current_time,
@@ -87,13 +114,21 @@ __all__ = [
     "SourceReference",
     "ReasoningRequest",
     "ReasoningResult",
+    "Observation",
+    "WorkflowProposal",
     # Validation
     "ValidationError",
     "InvalidRequestError",
     "InvalidResultError",
     "GroundingError",
+    "InvalidObservationError",
+    "InvalidProposalError",
+    "ALLOWED_PROPOSAL_STATUSES",
+    "ALLOWED_PROPOSED_ACTIONS",
     "validate_request",
     "validate_result",
+    "validate_observation",
+    "validate_workflow_proposal",
     # Engine & Prompts
     "DeterministicMockReasoningEngine",
     "PromptManager",
@@ -139,6 +174,20 @@ __all__ = [
     "MaxRetriesExceededError",
     # Pipeline (Week 2)
     "ContextReasoningPipeline",
+    # Week 3: Observations, Security & Workflow Handoff
+    "ObservationPipelineConfig",
+    "ObservationIngestResult",
+    "TrustworthyObservationPipeline",
+    "compute_content_fingerprint",
+    "SecurityValidationError",
+    "detect_prompt_injection",
+    "extract_safe_evidence_text",
+    "validate_output_safety",
+    "WorkflowHandoffError",
+    "WorkflowHandoffResult",
+    "WorkflowHandoffAdapter",
+    "MockWorkflowHandoffAdapter",
+    "build_workflow_proposal",
     # Clock & Determinism
     "TimeProvider",
     "get_current_time",

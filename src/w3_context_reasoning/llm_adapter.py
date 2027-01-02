@@ -14,11 +14,17 @@ import threading
 import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field, asdict
-from typing import Any, Callable, Dict, List, Optional, TypeVar
+from typing import Any, Callable, Dict, List, Optional, Tuple, TypeVar
 from .schemas import ReasoningRequest, ReasoningResult, SourceReference, ScreenContext, ContextItem
 from .validation import validate_result, InvalidResultError, GroundingError
 from .prompts.manager import RenderedPrompt
 from .clock import get_current_timestamp, is_time_frozen
+from .context_builder import tokenize_text
+from .security import (
+    SecurityValidationError,
+    extract_safe_evidence_text,
+    validate_output_safety,
+)
 
 _T = TypeVar("_T")
 
@@ -348,62 +354,96 @@ class MockLLMClient(LLMClientAdapter):
                 "confidence_score": 0.95,
             })
 
-        # 4. Normal deterministic structured generation
+        # 4. Normal deterministic evidence-grounded generation (never cites irrelevant sources)
         q = request.user_query.lower()
+        q_tokens = tokenize_text(request.user_query)
         matched_sources: List[str] = []
+        matched_refs: List[Tuple[int, float, SourceReference, str]] = []
+        for ref in request.source_references:
+            safe_snippet, _ = extract_safe_evidence_text(ref.snippet)
+            if not safe_snippet:
+                continue
+            ref_tokens = tokenize_text(f"{ref.title} {safe_snippet}")
+            overlap = q_tokens.intersection(ref_tokens)
+            if overlap:
+                matched_refs.append((len(overlap), ref.relevance_score, ref, safe_snippet))
+
+        matched_refs.sort(key=lambda item: (-item[0], -item[1], item[2].source_id))
+
+        safe_screen_text = ""
+        screen_matches = False
+        if (
+            request.screen_context
+            and request.screen_context.capture_enabled
+            and request.screen_context.ocr_extracted_text
+        ):
+            safe_screen_text, _ = extract_safe_evidence_text(
+                request.screen_context.ocr_extracted_text
+            )
+            if safe_screen_text and q_tokens.intersection(tokenize_text(safe_screen_text)):
+                screen_matches = True
+
         intent = "general_qa"
         confidence = 0.85
         status = "success"
 
-        # Check for code debugging
+        # Determine intent deterministically
         if any(w in q for w in ["debug", "error", "bug", "recursion", "factorial"]):
             intent = "debug_code"
-            ref = next((r for r in request.source_references if "recursion" in r.snippet.lower() or "recursion" in r.title.lower()), None)
-            if ref:
-                matched_sources.append(ref.source_id)
-                response_text = (
-                    f"Based on our reference ({ref.title}), your recursive function is missing a base case. "
-                    f"{ref.snippet} To fix this, add a stopping condition such as 'if n <= 1: return 1' before the recursive call."
-                )
-                confidence = 0.95
-            else:
-                response_text = "Your code requires a base case to terminate recursion properly."
-        # Check for BST explain
         elif any(w in q for w in ["bst", "binary search tree", "complexity"]):
             intent = "explain_concept"
-            ref = next((r for r in request.source_references if "bst" in r.source_id.lower() or "binary search" in r.title.lower()), None)
-            if ref:
-                matched_sources.append(ref.source_id)
-                response_text = (
-                    f"According to {ref.title}: {ref.snippet} This ordering property guarantees efficient search operations."
-                )
-                confidence = 0.96
-            else:
-                response_text = "A binary search tree maintains sorted ordering with O(log n) average search."
-        # Check for screen context
-        elif request.screen_context and request.screen_context.capture_enabled and request.screen_context.ocr_extracted_text:
+        elif screen_matches:
+            intent = "summarize_slide"
+
+        if intent == "debug_code" and matched_refs:
+            ref, snippet_text = matched_refs[0][2], matched_refs[0][3]
+            matched_sources = [item[2].source_id for item in matched_refs]
+            response_text = (
+                f"Based on our reference ({ref.title}), your recursive function is missing a base case. "
+                f"{snippet_text} To fix this, add a stopping condition such as 'if n <= 1: return 1' before the recursive call."
+            )
+            confidence = 0.95
+        elif intent == "explain_concept" and matched_refs:
+            ref, snippet_text = matched_refs[0][2], matched_refs[0][3]
+            matched_sources = [item[2].source_id for item in matched_refs]
+            response_text = (
+                f"According to {ref.title}: {snippet_text} This ordering property guarantees efficient search operations."
+            )
+            confidence = 0.96
+        elif screen_matches and request.screen_context and safe_screen_text:
             intent = "summarize_slide"
             if request.screen_context.frame_id:
                 matched_sources.append(request.screen_context.frame_id)
             response_text = (
                 f"From your active screen ({request.screen_context.active_window_title}): "
-                f"{request.screen_context.ocr_extracted_text.strip()}"
+                f"{safe_screen_text}"
             )
             confidence = 0.90
-        # Check for general references
-        elif request.source_references:
-            ref = request.source_references[0]
-            matched_sources.append(ref.source_id)
-            response_text = f"Grounded in {ref.title}: {ref.snippet}"
+        elif matched_refs:
+            ref, snippet_text = matched_refs[0][2], matched_refs[0][3]
+            matched_sources = [item[2].source_id for item in matched_refs]
+            response_text = f"Grounded in {ref.title}: {snippet_text}"
             confidence = 0.88
         else:
             intent = "clarification"
             status = "clarification_needed"
             confidence = 0.40
+            matched_sources = []
             response_text = (
-                "I need clarification to answer this query with sufficient academic confidence because "
-                "no relevant course references or textbook materials were found in the current session context."
+                "No supporting evidence found: I need clarification to answer this query with sufficient "
+                "academic confidence because no relevant course references or textbook materials were found "
+                "in the current session context."
             )
+
+        # Include matching screen frame_id without duplicating an existing source_id
+        if (
+            status == "success"
+            and screen_matches
+            and request.screen_context
+            and request.screen_context.frame_id
+            and request.screen_context.frame_id not in matched_sources
+        ):
+            matched_sources.append(request.screen_context.frame_id)
 
         if self.force_ungrounded_source:
             matched_sources.append("HALLUCINATED-SOURCE-REF-999")
@@ -498,7 +538,8 @@ class MockLLMClient(LLMClientAdapter):
                 try:
                     reasoning_result = ReasoningResult.from_dict(data)
                     validate_result(reasoning_result, original_request=request_stub)
-                except (InvalidResultError, GroundingError, TypeError, ValueError) as ve:
+                    validate_output_safety(reasoning_result.response_text)
+                except (InvalidResultError, GroundingError, SecurityValidationError, TypeError, ValueError) as ve:
                     raise LLMValidationError(f"LLM output failed contract validation: {ve}")
 
                 return LLMResponse(

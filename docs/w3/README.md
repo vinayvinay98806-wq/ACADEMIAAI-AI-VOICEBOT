@@ -1,8 +1,8 @@
 # AcademiaAI AI Voice Co-Pilot: Worker 3 (W3) – Context & Reasoning
 
 **Module:** `w3_context_reasoning`  
-**Milestones:** Week 1 & Week 2 Implementation  
-**Assignment:** Opt-in Capture, Context Builder & LLM Adapter  
+**Milestones:** Week 1, Week 2 & Week 3 (D15–D21) Implementation
+**Assignment:** Trustworthy Observations, Grounded Answering, Prompt-Injection Defence & Workflow Handoff
 **Execution Mode:** 100% Offline / Deterministic Mock Mode (Zero external API keys or network calls required)
 
 ---
@@ -114,6 +114,50 @@ The integrated Week 2 reasoning pipeline connects seven modular stages:
 ### E. Integrated Pipeline (`src/w3_context_reasoning/pipeline.py`)
 - `ContextReasoningPipeline`: Orchestrates end-to-end execution from opt-in capture to validated reasoning result with graceful fallback error recovery.
 
+### F. Week 3 Architecture (D15–D21)
+
+```text
+Synthetic Frame
+   -> Opt-in Capture & Consent
+   -> TrustworthyObservationPipeline (timestamps, provenance, stale/dedup, withdrawal clearing)
+   -> ContextBuilder (recency, relevance, strict token budget)
+   -> PromptManager + Security Guard (trust boundaries, injection filtering, output safety)
+   -> Grounded Reasoning (engine / MockLLMClient; explicit no-evidence when unsupported)
+   -> WorkflowProposal (schema- and grounding-validated, requires_approval=True)
+   -> WorkflowHandoffAdapter / Approval Gate (pending_approval -> approved/rejected; executed=False)
+```
+
+1. **Trustworthy Observation Pipeline (`src/w3_context_reasoning/observations.py`):**
+   - Reuses canonical `Observation`, `ContextItem`, `SourceReference`, and `ScreenContext` schemas from `schemas.py` without duplicating contracts.
+   - Enforces timezone-aware ISO-8601 timestamps, `SourceReference` provenance, `untrusted=True`, future-skew bounds (`allow_future_skew_seconds`), and stale rejection (`elapsed > max_age_seconds`; exact boundary retained).
+   - Performs deterministic duplicate detection by `observation_id`, `frame_id`, and SHA-256 normalized content fingerprint (`compute_content_fingerprint()`).
+   - Orders drained observations deterministically by `(utc_timestamp, observation_id)`.
+   - **Consent withdrawal (`withdraw_consent()`):** immediately revokes consent on the attached `CaptureAdapter`, clears all pending observations and dedup sets, and guarantees `drain_observations()` / `export_context_bundle()` return empty results afterwards.
+
+2. **Evidence-Grounded Answering & No-Evidence Behaviour (`engine.py`, `llm_adapter.py`, `pipeline.py`):**
+   - Every factual `status="success"` response must cite supporting source IDs present in the supplied request (or newly captured synthetic frame inside `pipeline.py`).
+   - Irrelevant references are never cited (removed fallback to `source_references[0]` in `MockLLMClient`).
+   - When supporting evidence is absent, both `DeterministicMockReasoningEngine` and `MockLLMClient` return `status="clarification_needed"`, `grounded_sources=[]`, `confidence_score=0.40`, and an explicit no-evidence message.
+   - `pipeline.py` validates output grounding against `bounded_request` (which includes any newly captured synthetic frame) and runs `validate_output_safety()`.
+
+3. **Prompt-Injection Defence & Trust Boundaries (`src/w3_context_reasoning/security.py`, `prompts/manager.py`):**
+   - All screen content, OCR text, retrieved docs, and user queries are treated strictly as **untrusted data**.
+   - Defence-in-depth combines four layers:
+     1. Structural delimiter separation in `PromptManager` (`<trusted_system_instruction>` vs `<untrusted_*>`).
+     2. Escaping of control/role tags, XML comments, and CDATA markers.
+     3. `detect_prompt_injection()` auditing and `extract_safe_evidence_text()` filtering of instruction-like lines so legitimate surrounding facts can still be extracted.
+     4. `validate_output_safety()` blocking internal prompt disclosure, policy leaks, and secret-like echoes (failing fast without retries in `MockLLMClient`).
+   - **Security note:** Regex sanitization and pattern detection are defense-in-depth layers only and are never claimed to guarantee prompt-injection prevention on their own.
+
+4. **WorkflowProposal Handoff & Approval Gate (`src/w3_context_reasoning/workflow.py`):**
+   - No pre-existing workflow module exists in this repository, so `WorkflowProposal` is defined once in `schemas.py` and validated via `validate_workflow_proposal()` in `validation.py`.
+   - `build_workflow_proposal()` rejects ungrounded or non-`"success"` results, enforces `requires_approval=True` and `status="pending_approval"`.
+   - `WorkflowHandoffAdapter` / `MockWorkflowHandoffAdapter` separates reasoning from execution: **never auto-executes** (`executed=False` even after approval), validates every proposal before handoff, supports simulated failure testing (`force_failure=True`), and enforces `pending_approval -> approved | rejected` transitions.
+
+5. **Integration Boundaries (D21):**
+   - **Worker 1 (`academiaai.audio`)**: Verified compatible via `test_d21_audio_session_lifecycle_contract_compatibility` (`AudioPipeline` / `LifecycleState` / VAD summary passed as session metadata).
+   - **STT / Transcription, Backend, UI & External Workflow Executor**: Not present in this repository; W3 defines clean adapter boundaries (`WorkflowHandoffAdapter`, `OCRVisionAdapter`, `LLMClientAdapter`) without inventing fake external services.
+
 ---
 
 ## 4. Directory Structure
@@ -133,6 +177,9 @@ W3-CONTEXT-REASONING/
 │   ├── context_builder.py                 # Week 2 bounded context builder & budgeting
 │   ├── llm_adapter.py                     # Week 2 LLM client adapter (timeouts & retries)
 │   ├── pipeline.py                        # Week 2 end-to-end integrated reasoning pipeline
+│   ├── observations.py                    # Week 3 trustworthy observation pipeline (D15-D16)
+│   ├── security.py                        # Week 3 prompt-injection defence & output guard (D19-D20)
+│   ├── workflow.py                        # Week 3 WorkflowProposal handoff & approval gate (D19-D20)
 │   ├── fixtures.py                        # Safe synthetic frames & demonstration fixtures
 │   └── prompts/                           # Versioned prompt management
 │       ├── __init__.py
@@ -151,7 +198,12 @@ W3-CONTEXT-REASONING/
     ├── test_ocr_vision_adapter.py
     ├── test_context_builder.py
     ├── test_llm_adapter.py
-    └── test_integration_pipeline.py
+    ├── test_integration_pipeline.py
+    ├── test_observation_pipeline.py
+    ├── test_grounded_answering.py
+    ├── test_prompt_injection_security.py
+    ├── test_workflow_handoff.py
+    └── test_week3_integration_gate.py
 ```
 
 ---
@@ -181,10 +233,16 @@ W3-CONTEXT-REASONING/
 
 ## 7. Running the Tests
 
-To run the complete repository test suite (203 tests, 290 subtests):
+To run the complete repository test suite (230 tests, 324 subtests):
 
 ```bash
 py -m pytest -q
+```
+
+To run Week 3 test suites specifically:
+
+```bash
+py -m pytest tests/test_context_reasoning/test_observation_pipeline.py tests/test_context_reasoning/test_grounded_answering.py tests/test_context_reasoning/test_prompt_injection_security.py tests/test_context_reasoning/test_workflow_handoff.py tests/test_context_reasoning/test_week3_integration_gate.py -q
 ```
 
 To run individual W3 test suites:
@@ -228,6 +286,7 @@ py examples/w3_demo.py
 6. **Scenario 6:** End-to-end Week 2 pipeline (`capture -> OCR -> context -> prompt -> mock LLM -> validation`).
 7. **Scenario 7:** Timeout deadline enforcement and exponential retry recovery.
 8. **Scenario 8:** Malformed output handling with safe error fallback without crashing.
+9. **Week 3 (W3-1 to W3-8):** Synthetic observation with source reference, duplicate/stale rejection, consent withdrawal & clearing, grounded answer, no-evidence response, prompt-injection defence preserving legitimate facts, `WorkflowProposal` validation, and workflow handoff requiring approval (`executed=False`).
 
 ---
 
@@ -259,4 +318,6 @@ py examples/w3_demo.py
 2. **Synthetic Frames Only:** Desktop capturing is mocked using synthetic frame payloads to ensure 100% privacy compliance and prevent unintended capture of student PII.
 3. **Token Approximation:** Uses a character-based heuristic (`ceil(chars / approx_chars_per_token)`). When integrating real models, a provider-specific tokenizer (e.g., BPE) may be substituted.
 4. **Cooperative Daemon-Thread Timeout:** `_run_with_timeout()` enforces real wall-clock deadlines cross-platform without blocking the caller, but pure Python cannot forcibly terminate a hung daemon thread; a real HTTP provider adapter should also pass network-level socket/read timeouts.
-5. **Single-Request Consent Scope in Pipeline:** When `ContextReasoningPipeline.process(..., capture_consent=True)` sets consent on its adapter, consent remains enabled on that adapter instance until explicitly revoked via `adapter.set_consent(False)`.
+5. **Single-Request Consent Scope in Pipeline:** When `ContextReasoningPipeline.process(..., capture_consent=True)` sets consent on its adapter, consent remains enabled on that adapter instance until explicitly revoked via `adapter.set_consent(False)`. For session-level withdrawal with immediate pending-queue clearing, use `TrustworthyObservationPipeline.withdraw_consent()`.
+6. **Heuristic Prompt-Injection Defence:** `detect_prompt_injection()` and `extract_safe_evidence_text()` use deterministic regex heuristics as defense-in-depth alongside structural trust separation and output validation; they cannot guarantee immunity against novel adversarial phrasing in live LLMs.
+7. **Absent External Modules:** STT/transcription, backend/UI, and a real downstream workflow executor are outside this repository's current scope; W3 provides schema-validated mock adapter boundaries only (`WorkflowHandoffAdapter`).

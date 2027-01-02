@@ -360,3 +360,154 @@ class ReasoningResult:
             prompt_version=_require_str(data.get("prompt_version", "v1"), "prompt_version"),
             created_at=created_at,
         )
+
+
+@dataclass
+class Observation:
+    """
+    Canonical source-linked observation contract for the W3 trustworthy observation pipeline (Week 3).
+
+    Reuses ``ContextItem``, ``SourceReference``, and optional ``ScreenContext`` directly so
+    provenance and schema definitions are never duplicated.
+
+    Attributes:
+        observation_id (str): Required unique non-empty observation identifier.
+        session_id (str): Required non-empty session identifier.
+        timestamp (str): Required timezone-aware ISO-8601 datetime string (unit: wall-clock timestamp).
+        context_item (ContextItem): Underlying untrusted contextual payload.
+        source_reference (SourceReference): Required provenance reference linking back to the origin.
+        screen_context (Optional[ScreenContext]): Optional synthetic screen state snapshot.
+        content_fingerprint (Optional[str]): Optional deterministic SHA-256 fingerprint for duplicate detection.
+        frame_id (Optional[str]): Optional source frame identifier for frame-level duplicate detection.
+        untrusted (bool): Always defaults to ``True``; observations are untrusted evidence only.
+        metadata (Dict[str, Any]): Additional provenance/pipeline metadata.
+    """
+    observation_id: str
+    session_id: str
+    timestamp: str
+    context_item: ContextItem
+    source_reference: SourceReference
+    screen_context: Optional[ScreenContext] = None
+    content_fingerprint: Optional[str] = None
+    frame_id: Optional[str] = None
+    untrusted: bool = True
+    metadata: Dict[str, Any] = field(default_factory=dict)
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "observation_id": self.observation_id,
+            "session_id": self.session_id,
+            "timestamp": self.timestamp,
+            "context_item": self.context_item.to_dict(),
+            "source_reference": self.source_reference.to_dict(),
+            "screen_context": self.screen_context.to_dict() if self.screen_context is not None else None,
+            "content_fingerprint": self.content_fingerprint,
+            "frame_id": self.frame_id,
+            "untrusted": self.untrusted,
+            "metadata": copy.deepcopy(self.metadata),
+        }
+
+    @classmethod
+    def from_dict(cls, data: Dict[str, Any]) -> Observation:
+        _require_dict(data, "Observation")
+        raw_ctx = _require_dict(data.get("context_item"), "context_item")
+        raw_src = _require_dict(data.get("source_reference"), "source_reference")
+
+        if "screen_context" in data and data["screen_context"] is not None:
+            screen_obj = ScreenContext.from_dict(
+                _require_dict(data["screen_context"], "screen_context")
+            )
+        else:
+            screen_obj = None
+
+        raw_untrusted = data["untrusted"] if "untrusted" in data else True
+        raw_metadata = data["metadata"] if "metadata" in data else {}
+
+        return cls(
+            observation_id=_require_str(data.get("observation_id", ""), "observation_id"),
+            session_id=_require_str(data.get("session_id", ""), "session_id"),
+            timestamp=_require_str(data.get("timestamp", ""), "timestamp"),
+            context_item=ContextItem.from_dict(raw_ctx),
+            source_reference=SourceReference.from_dict(raw_src),
+            screen_context=screen_obj,
+            content_fingerprint=_require_optional_str(data.get("content_fingerprint"), "content_fingerprint"),
+            frame_id=_require_optional_str(data.get("frame_id"), "frame_id"),
+            untrusted=_require_bool(raw_untrusted, "untrusted"),
+            metadata=copy.deepcopy(_require_dict(raw_metadata, "metadata")),
+        )
+
+
+@dataclass
+class WorkflowProposal:
+    """
+    Canonical schema-validated proposal contract handed off from W3 reasoning to a workflow
+    module and approval gate (Week 3).
+
+    Reasoning NEVER executes proposed actions automatically. Every proposal must be validated
+    and routed through an approval gate before any downstream execution occurs.
+
+    Attributes:
+        proposal_id (str): Required unique non-empty proposal identifier.
+        request_id (str): Required originating ``ReasoningRequest.request_id``.
+        result_id (str): Required originating ``ReasoningResult.result_id``.
+        session_id (str): Required non-empty session identifier.
+        action_type (str): Required proposal action identifier (must be in ``ALLOWED_PROPOSED_ACTIONS``).
+        summary (str): Required concise human-readable description of the proposed action.
+        rationale (str): Required evidence-based rationale explaining why the action is proposed.
+        grounded_sources (List[str]): Source IDs supporting the proposal. Must be non-empty.
+        parameters (Dict[str, Any]): Structured non-executable payload describing the action details.
+        requires_approval (bool): Mandatory approval-gate flag. Default: ``True`` (must be ``True``).
+        status (str): Proposal lifecycle state. Default: ``"pending_approval"``.
+            Constraint: one of ``{"pending_approval", "approved", "rejected", "failed"}``.
+        confidence_score (float): Normalized confidence in ``[0.0, 1.0]`` (not bool). Default: ``0.0``.
+        created_at (str): Timezone-aware ISO-8601 creation timestamp.
+        metadata (Dict[str, Any]): Additional non-sensitive audit metadata.
+    """
+    proposal_id: str
+    request_id: str
+    result_id: str
+    session_id: str
+    action_type: str
+    summary: str
+    rationale: str
+    grounded_sources: List[str] = field(default_factory=list)
+    parameters: Dict[str, Any] = field(default_factory=dict)
+    requires_approval: bool = True
+    status: str = "pending_approval"
+    confidence_score: float = 0.0
+    created_at: str = field(default_factory=get_current_timestamp)
+    metadata: Dict[str, Any] = field(default_factory=dict)
+
+    def to_dict(self) -> Dict[str, Any]:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, data: Dict[str, Any]) -> WorkflowProposal:
+        _require_dict(data, "WorkflowProposal")
+        raw_sources = data["grounded_sources"] if "grounded_sources" in data else []
+        raw_params = data["parameters"] if "parameters" in data else {}
+        raw_meta = data["metadata"] if "metadata" in data else {}
+        raw_requires = data["requires_approval"] if "requires_approval" in data else True
+        raw_conf = data["confidence_score"] if "confidence_score" in data else 0.0
+
+        if "created_at" in data and data["created_at"] is not None:
+            created_at = _require_str(data["created_at"], "created_at")
+        else:
+            created_at = get_current_timestamp()
+
+        return cls(
+            proposal_id=_require_str(data.get("proposal_id", ""), "proposal_id"),
+            request_id=_require_str(data.get("request_id", ""), "request_id"),
+            result_id=_require_str(data.get("result_id", ""), "result_id"),
+            session_id=_require_str(data.get("session_id", ""), "session_id"),
+            action_type=_require_str(data.get("action_type", ""), "action_type"),
+            summary=_require_str(data.get("summary", ""), "summary"),
+            rationale=_require_str(data.get("rationale", ""), "rationale"),
+            grounded_sources=_require_list_of_str(raw_sources, "grounded_sources"),
+            parameters=copy.deepcopy(_require_dict(raw_params, "parameters")),
+            requires_approval=_require_bool(raw_requires, "requires_approval"),
+            status=_require_str(data.get("status", "pending_approval"), "status"),
+            confidence_score=_require_finite_float(raw_conf, "confidence_score"),
+            created_at=created_at,
+            metadata=copy.deepcopy(_require_dict(raw_meta, "metadata")),
+        )

@@ -7,7 +7,15 @@ from __future__ import annotations
 import math
 from datetime import datetime
 from typing import Any, Optional, Set, Type
-from .schemas import ReasoningRequest, ReasoningResult, SourceReference, ContextItem, ScreenContext
+from .schemas import (
+    ReasoningRequest,
+    ReasoningResult,
+    SourceReference,
+    ContextItem,
+    ScreenContext,
+    Observation,
+    WorkflowProposal,
+)
 
 
 class ValidationError(Exception):
@@ -30,8 +38,27 @@ class GroundingError(ValidationError):
     pass
 
 
+class InvalidObservationError(ValidationError):
+    """Raised when an Observation fails schema, timestamp, or provenance validation."""
+    pass
+
+
+class InvalidProposalError(ValidationError):
+    """Raised when a WorkflowProposal fails schema, grounding, or approval-gate validation."""
+    pass
+
+
 ALLOWED_STATUSES = {"success", "clarification_needed", "error", "unsupported"}
 ALLOWED_SOURCE_TYPES = {"textbook", "slide", "code", "syllabus", "transcript", "reference"}
+ALLOWED_PROPOSAL_STATUSES = {"pending_approval", "approved", "rejected", "failed"}
+ALLOWED_PROPOSED_ACTIONS = {
+    "create_study_note",
+    "bookmark_reference",
+    "schedule_review",
+    "draft_code_hint",
+    "request_clarification",
+    "flag_for_instructor",
+}
 
 
 def _validate_non_empty_str(value: Any, field_name: str, exc_cls: Type[ValidationError]) -> None:
@@ -264,3 +291,155 @@ def validate_result(result: ReasoningResult, original_request: Optional[Reasonin
                 raise GroundingError(
                     f"Grounded source '{source_id}' is not in the request's supplied source references: {sorted(valid_source_ids)}."
                 )
+
+
+def validate_observation(observation: Observation) -> None:
+    """
+    Validates a source-linked Observation against W3 trustworthy-observation rules.
+
+    Raises:
+        InvalidObservationError: If any field, timestamp, provenance reference, or safety flag is invalid.
+    """
+    if not isinstance(observation, Observation):
+        raise InvalidObservationError(
+            f"Observation must be an instance of Observation, got {type(observation).__name__}."
+        )
+
+    _validate_non_empty_str(observation.observation_id, "observation_id", InvalidObservationError)
+    _validate_non_empty_str(observation.session_id, "session_id", InvalidObservationError)
+    _validate_iso_timestamp(observation.timestamp, "timestamp", InvalidObservationError)
+    _validate_bool(observation.untrusted, "untrusted", InvalidObservationError)
+    if not observation.untrusted:
+        raise InvalidObservationError(
+            "Observation 'untrusted' must remain True; observed content is always untrusted data."
+        )
+    _validate_optional_str(
+        observation.content_fingerprint,
+        "content_fingerprint",
+        InvalidObservationError,
+        allow_empty=False,
+    )
+    _validate_optional_str(
+        observation.frame_id,
+        "frame_id",
+        InvalidObservationError,
+        allow_empty=False,
+    )
+    _validate_dict(observation.metadata, "metadata", InvalidObservationError)
+
+    # Reuse canonical nested validators and translate errors into InvalidObservationError
+    try:
+        validate_context_item(observation.context_item, 0)
+        validate_source_reference(observation.source_reference, 0)
+        if observation.screen_context is not None:
+            validate_screen_context(observation.screen_context)
+    except InvalidRequestError as exc:
+        raise InvalidObservationError(str(exc)) from exc
+
+    # Ensure screen_context frame_id and observation frame_id stay consistent when both exist
+    if (
+        observation.screen_context is not None
+        and observation.frame_id is not None
+        and observation.screen_context.frame_id is not None
+        and observation.frame_id != observation.screen_context.frame_id
+    ):
+        raise InvalidObservationError(
+            f"Observation frame_id '{observation.frame_id}' does not match "
+            f"screen_context.frame_id '{observation.screen_context.frame_id}'."
+        )
+
+
+def validate_workflow_proposal(
+    proposal: WorkflowProposal,
+    original_request: Optional[ReasoningRequest] = None,
+    original_result: Optional[ReasoningResult] = None,
+) -> None:
+    """
+    Validates a WorkflowProposal before handoff to the workflow module / approval gate.
+
+    Raises:
+        InvalidProposalError: If schema, approval-gate invariant, or linkage is invalid.
+        GroundingError: If grounded_sources cites a source absent from original_request.
+    """
+    if not isinstance(proposal, WorkflowProposal):
+        raise InvalidProposalError(
+            f"Proposal must be an instance of WorkflowProposal, got {type(proposal).__name__}."
+        )
+
+    _validate_non_empty_str(proposal.proposal_id, "proposal_id", InvalidProposalError)
+    _validate_non_empty_str(proposal.request_id, "request_id", InvalidProposalError)
+    _validate_non_empty_str(proposal.result_id, "result_id", InvalidProposalError)
+    _validate_non_empty_str(proposal.session_id, "session_id", InvalidProposalError)
+
+    if not isinstance(proposal.action_type, str) or proposal.action_type not in ALLOWED_PROPOSED_ACTIONS:
+        raise InvalidProposalError(
+            f"Field 'action_type' must be one of {sorted(ALLOWED_PROPOSED_ACTIONS)}, "
+            f"got {proposal.action_type!r}."
+        )
+
+    _validate_non_empty_str(proposal.summary, "summary", InvalidProposalError)
+    _validate_non_empty_str(proposal.rationale, "rationale", InvalidProposalError)
+
+    if not isinstance(proposal.grounded_sources, list) or not proposal.grounded_sources:
+        raise InvalidProposalError(
+            "Field 'grounded_sources' must be a non-empty list of supporting source IDs."
+        )
+    for idx, src_id in enumerate(proposal.grounded_sources):
+        _validate_non_empty_str(src_id, f"grounded_sources[{idx}]", InvalidProposalError)
+
+    _validate_dict(proposal.parameters, "parameters", InvalidProposalError)
+    _validate_bool(proposal.requires_approval, "requires_approval", InvalidProposalError)
+    if not proposal.requires_approval:
+        raise InvalidProposalError(
+            "Field 'requires_approval' must be True; automatic execution of workflow proposals is prohibited."
+        )
+
+    if not isinstance(proposal.status, str) or proposal.status not in ALLOWED_PROPOSAL_STATUSES:
+        raise InvalidProposalError(
+            f"Field 'status' must be one of {sorted(ALLOWED_PROPOSAL_STATUSES)}, got {proposal.status!r}."
+        )
+
+    _validate_unit_score(proposal.confidence_score, "confidence_score", InvalidProposalError)
+    _validate_iso_timestamp(proposal.created_at, "created_at", InvalidProposalError)
+    _validate_dict(proposal.metadata, "metadata", InvalidProposalError)
+
+    if original_request is not None:
+        if not isinstance(original_request, ReasoningRequest):
+            raise InvalidProposalError(
+                f"original_request must be a ReasoningRequest instance, got {type(original_request).__name__}."
+            )
+        if proposal.request_id != original_request.request_id:
+            raise InvalidProposalError(
+                f"Proposal request_id '{proposal.request_id}' does not match "
+                f"original request_id '{original_request.request_id}'."
+            )
+        if proposal.session_id != original_request.session_id:
+            raise InvalidProposalError(
+                f"Proposal session_id '{proposal.session_id}' does not match "
+                f"original session_id '{original_request.session_id}'."
+            )
+        valid_source_ids: Set[str] = {ref.source_id for ref in original_request.source_references}
+        if original_request.screen_context and original_request.screen_context.frame_id:
+            valid_source_ids.add(original_request.screen_context.frame_id)
+        for src_id in proposal.grounded_sources:
+            if src_id not in valid_source_ids:
+                raise GroundingError(
+                    f"Proposal grounded source '{src_id}' is not present in original request sources: "
+                    f"{sorted(valid_source_ids)}."
+                )
+
+    if original_result is not None:
+        if not isinstance(original_result, ReasoningResult):
+            raise InvalidProposalError(
+                f"original_result must be a ReasoningResult instance, got {type(original_result).__name__}."
+            )
+        if proposal.result_id != original_result.result_id:
+            raise InvalidProposalError(
+                f"Proposal result_id '{proposal.result_id}' does not match "
+                f"original result_id '{original_result.result_id}'."
+            )
+        if proposal.request_id != original_result.request_id:
+            raise InvalidProposalError(
+                f"Proposal request_id '{proposal.request_id}' does not match "
+                f"original result request_id '{original_result.request_id}'."
+            )

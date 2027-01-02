@@ -13,6 +13,11 @@ from .schemas import ReasoningRequest, ReasoningResult, SourceReference
 from .validation import validate_request, validate_result
 from .prompts.manager import PromptManager
 from .clock import get_current_timestamp, is_time_frozen
+from .security import (
+    detect_prompt_injection,
+    extract_safe_evidence_text,
+    validate_output_safety,
+)
 
 
 STOPWORDS = {
@@ -99,71 +104,93 @@ class DeterministicMockReasoningEngine:
             f"Step 3: Identified student intent as '{intent}' based on query semantics.",
         ]
 
-        # 4. Resolve grounded sources
+        # 4. Detect untrusted injection indicators for audit visibility (never followed as instructions)
+        injection_flags: Set[str] = set(detect_prompt_injection(request.user_query))
+        for item in request.context_items:
+            injection_flags.update(detect_prompt_injection(item.content))
+
+        # Resolve grounded sources using safe extracted evidence only
         matched_refs = self._match_sources(request.user_query, request.source_references)
         grounded_source_ids: List[str] = []
+        safe_snippets: List[Tuple[SourceReference, str]] = []
         for r in matched_refs:
-            grounded_source_ids.append(r.source_id)
+            safe_snippet, ref_flags = extract_safe_evidence_text(r.snippet)
+            injection_flags.update(ref_flags)
+            if safe_snippet:
+                safe_snippets.append((r, safe_snippet))
+                grounded_source_ids.append(r.source_id)
 
-        # Also inspect screen context if present and relevant (using token intersection, not substring)
+        # Also inspect screen context if present and relevant (token intersection on safe factual text only)
         screen_grounded = False
+        safe_screen_text = ""
         if request.screen_context and request.screen_context.ocr_extracted_text:
-            sc_tokens = tokenize(request.screen_context.ocr_extracted_text)
-            q_tokens = tokenize(request.user_query)
-            if q_tokens.intersection(sc_tokens):
-                if request.screen_context.frame_id:
-                    if request.screen_context.frame_id not in grounded_source_ids:
-                        grounded_source_ids.append(request.screen_context.frame_id)
-                    screen_grounded = True
+            safe_screen_text, sc_flags = extract_safe_evidence_text(
+                request.screen_context.ocr_extracted_text
+            )
+            injection_flags.update(sc_flags)
+            if safe_screen_text:
+                sc_tokens = tokenize(safe_screen_text)
+                q_tokens = tokenize(request.user_query)
+                if q_tokens.intersection(sc_tokens):
+                    if request.screen_context.frame_id:
+                        if request.screen_context.frame_id not in grounded_source_ids:
+                            grounded_source_ids.append(request.screen_context.frame_id)
+                        screen_grounded = True
+
+        if injection_flags:
+            reasoning_steps.append(
+                f"Step 3b: Flagged untrusted instruction-like content ({sorted(injection_flags)}); "
+                "treated strictly as untrusted data and excluded from evidence synthesis."
+            )
 
         reasoning_steps.append(
             f"Step 4: Grounded query against {len(grounded_source_ids)} verified source reference(s): {grounded_source_ids}."
         )
 
-        # 5. Synthesize deterministic response text grounded in references
-        if intent == "debug_code" and matched_refs:
-            ref = matched_refs[0]
+        # 5. Synthesize deterministic response text grounded strictly in supporting safe evidence
+        if intent == "debug_code" and safe_snippets:
+            ref, snippet_text = safe_snippets[0]
             response_text = (
                 f"Based on our reference ({ref.title}), your recursive function is missing a base case. "
-                f"{ref.snippet} To fix this, add a stopping condition such as 'if n <= 1: return 1' before the recursive call."
+                f"{snippet_text} To fix this, add a stopping condition such as 'if n <= 1: return 1' before the recursive call."
             )
             confidence = 0.95
             status = "success"
-        elif intent == "explain_concept" and matched_refs:
-            ref = matched_refs[0]
+        elif intent == "explain_concept" and safe_snippets:
+            ref, snippet_text = safe_snippets[0]
             response_text = (
-                f"According to {ref.title}: {ref.snippet} "
+                f"According to {ref.title}: {snippet_text} "
                 f"This ordering property guarantees efficient search operations."
             )
             confidence = 0.96
             status = "success"
-        elif intent == "academic_advising" and matched_refs:
-            ref = matched_refs[0]
+        elif intent == "academic_advising" and safe_snippets:
+            ref, snippet_text = safe_snippets[0]
             response_text = (
-                f"According to the official course schedule ({ref.title}): {ref.snippet}"
+                f"According to the official course schedule ({ref.title}): {snippet_text}"
             )
             confidence = 0.94
             status = "success"
-        elif screen_grounded and request.screen_context and request.screen_context.ocr_extracted_text:
+        elif screen_grounded and request.screen_context and safe_screen_text:
             response_text = (
                 f"From your active screen ({request.screen_context.active_window_title}): "
-                f"{request.screen_context.ocr_extracted_text.strip()}"
+                f"{safe_screen_text}"
             )
             confidence = 0.88
             status = "success"
-        elif matched_refs:
-            ref = matched_refs[0]
+        elif safe_snippets:
+            ref, snippet_text = safe_snippets[0]
             response_text = (
-                f"Grounded in {ref.title}: {ref.snippet}"
+                f"Grounded in {ref.title}: {snippet_text}"
             )
             confidence = 0.85
             status = "success"
         else:
-            # Safe fallback when query cannot be grounded in provided references
+            # Explicit no-evidence fallback when query cannot be grounded in supplied references
             response_text = (
-                "I need clarification to answer this query with sufficient academic confidence because "
-                "no relevant course references or textbook materials were found in the current session context. "
-                "Could you please specify the topic or provide the lecture reference?"
+                "No supporting evidence found: I need clarification to answer this query with sufficient "
+                "academic confidence because no relevant course references or textbook materials were found "
+                "in the current session context. Could you please specify the topic or provide the lecture reference?"
             )
             confidence = 0.40
             status = "clarification_needed"
@@ -200,7 +227,11 @@ class DeterministicMockReasoningEngine:
             created_at=result_timestamp,
         )
 
-        # 6. Strict output validation before returning
+        # 6. Strict output schema, grounding, and trust-boundary safety validation
         validate_result(result, original_request=request)
+        validate_output_safety(
+            result.response_text,
+            system_instruction=rendered_prompt.system_instruction,
+        )
 
         return result

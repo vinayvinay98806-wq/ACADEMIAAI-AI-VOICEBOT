@@ -74,6 +74,7 @@ from .llm_adapter import (
     LLMMalformedResponseError,
     LLMValidationError,
 )
+from .security import SecurityValidationError, validate_output_safety
 
 logger = logging.getLogger(__name__)
 
@@ -214,9 +215,13 @@ class ContextReasoningPipeline:
             )
             audit.append(f"LLM generated response with status '{result.status}'.")
 
-            # 6. Validate output schema and grounding
-            validate_result(result, original_request=request)
-            audit.append("Output validated successfully against schema and grounding authenticity.")
+            # 6. Validate output schema, grounding (against bounded request incl. captured frame), and safety
+            validate_result(result, original_request=bounded_request)
+            validate_output_safety(
+                result.response_text,
+                system_instruction=rendered_prompt.system_instruction,
+            )
+            audit.append("Output validated successfully against schema, grounding, and safety checks.")
 
             # Append pipeline audit trace to result steps
             updated_steps = list(result.reasoning_steps) + [
