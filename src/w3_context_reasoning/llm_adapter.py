@@ -23,6 +23,7 @@ from .context_builder import tokenize_text
 from .security import (
     SecurityValidationError,
     extract_safe_evidence_text,
+    redact_sensitive_text,
     validate_output_safety,
 )
 
@@ -447,6 +448,8 @@ class MockLLMClient(LLMClientAdapter):
 
         if self.force_ungrounded_source:
             matched_sources.append("HALLUCINATED-SOURCE-REF-999")
+
+        response_text, _ = redact_sensitive_text(response_text)
 
         created_at_ts = (
             request.parameters.get("timestamp")

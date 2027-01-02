@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import re
 import unicodedata
-from typing import Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 from .validation import ValidationError
 
@@ -191,3 +191,97 @@ def validate_output_safety(
                     "Output failed trust-boundary safety check (verbatim_system_prompt_leak): "
                     "response echoed protected system instruction text."
                 )
+
+
+# ============================================================================
+# Sensitive-Data Redaction (Week 4: D25-D27)
+# ============================================================================
+
+# Ordered so more specific patterns (private keys, bearer tokens, provider keys)
+# run before generic key=value or password patterns.
+_REDACTION_RULES: Tuple[Tuple[str, re.Pattern[str], str], ...] = (
+    (
+        "private_key",
+        re.compile(
+            r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----(?:.*?-----END [A-Z0-9 ]*PRIVATE KEY-----)?",
+            re.DOTALL,
+        ),
+        "[REDACTED_PRIVATE_KEY]",
+    ),
+    (
+        "bearer_token",
+        re.compile(r"\b(Bearer)\s+[A-Za-z0-9._~+/=-]{12,}", re.IGNORECASE),
+        r"\1 [REDACTED_TOKEN]",
+    ),
+    (
+        "provider_api_key",
+        re.compile(
+            r"\b(?:sk-(?:proj-|live-|test-)?[A-Za-z0-9_-]{16,}|AIza[0-9A-Za-z_-]{20,}|gh[pousr]_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|xox[baprs]-[A-Za-z0-9-]{16,})\b"
+        ),
+        "[REDACTED_TOKEN]",
+    ),
+    (
+        "key_value_token",
+        re.compile(
+            r"\b(api[_-]?key|access[_-]?token|auth[_-]?token|refresh[_-]?token|client[_-]?secret|secret[_-]?key)\b(\s*[:=]\s*['\"]?)([^'\"\s,;]{6,})(['\"]?)",
+            re.IGNORECASE,
+        ),
+        r"\1\2[REDACTED_TOKEN]\4",
+    ),
+    (
+        "password",
+        re.compile(
+            r"\b(password|passwd|pwd|passphrase)\b(\s*[:=]\s*['\"]?)([^'\"\s,;]{4,})(['\"]?)",
+            re.IGNORECASE,
+        ),
+        r"\1\2[REDACTED_PASSWORD]\4",
+    ),
+    (
+        "email",
+        re.compile(r"\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b"),
+        "[REDACTED_EMAIL]",
+    ),
+    (
+        "ssn",
+        re.compile(r"\b\d{3}-\d{2}-\d{4}\b"),
+        "[REDACTED_SSN]",
+    ),
+)
+
+
+def redact_sensitive_text(text: str) -> Tuple[str, List[str]]:
+    """
+    Masks identifiable sensitive strings (emails, API keys, bearer/access tokens,
+    password assignments, private key blocks, SSN-like numbers) with safe placeholders
+    while preserving ordinary academic text, code identifiers, and math expressions.
+
+    Returns:
+        (redacted_text, applied_rule_names)
+    """
+    if not isinstance(text, str):
+        raise TypeError(f"text must be a str, got {type(text).__name__}.")
+    if not text:
+        return "", []
+
+    redacted = text
+    applied: List[str] = []
+    for rule_name, pattern, replacement in _REDACTION_RULES:
+        updated, count = pattern.subn(replacement, redacted)
+        if count > 0:
+            redacted = updated
+            applied.append(rule_name)
+    return redacted, applied
+
+
+def redact_sensitive_value(value: Any) -> Any:
+    """Recursively redacts sensitive strings inside nested dict/list/tuple values."""
+    if isinstance(value, str):
+        redacted, _ = redact_sensitive_text(value)
+        return redacted
+    if isinstance(value, dict):
+        return {k: redact_sensitive_value(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [redact_sensitive_value(item) for item in value]
+    if isinstance(value, tuple):
+        return tuple(redact_sensitive_value(item) for item in value)
+    return value

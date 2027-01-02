@@ -1,8 +1,8 @@
 # AcademiaAI AI Voice Co-Pilot: Worker 3 (W3) – Context & Reasoning
 
 **Module:** `w3_context_reasoning`  
-**Milestones:** Week 1, Week 2 & Week 3 (D15–D21) Implementation
-**Assignment:** Trustworthy Observations, Grounded Answering, Prompt-Injection Defence & Workflow Handoff
+**Milestones:** Week 1, Week 2, Week 3 (D15–D21) & Week 4 (D22–D30 Release Hardening)
+**Assignment:** Golden Test Set, Privacy/Redaction, Consent Lifecycle, Latency Instrumentation & Release Gate
 **Execution Mode:** 100% Offline / Deterministic Mock Mode (Zero external API keys or network calls required)
 
 ---
@@ -158,14 +158,27 @@ Synthetic Frame
    - **Worker 1 (`academiaai.audio`)**: Verified compatible via `test_d21_audio_session_lifecycle_contract_compatibility` (`AudioPipeline` / `LifecycleState` / VAD summary passed as session metadata).
    - **STT / Transcription, Backend, UI & External Workflow Executor**: Not present in this repository; W3 defines clean adapter boundaries (`WorkflowHandoffAdapter`, `OCRVisionAdapter`, `LLMClientAdapter`) without inventing fake external services.
 
+### G. Week 4 Release Hardening (D22–D30)
+
+1. **Golden Test Dataset (`tests/test_context_reasoning/golden_dataset.json`, `test_golden_dataset.py`):** 15 deterministic synthetic cases covering grounded answering, multi-source ranking/deduplication, no-evidence refusals, prompt-injection resistance (whole-line, multi-line role block, Unicode/zero-width, secret exposure), and sensitive-data redaction.
+2. **Privacy & Redaction (`security.py`, `prompts/manager.py`, `pipeline.py`):** `redact_sensitive_text()` masks emails, API keys, bearer/access tokens, password assignments, private keys, and SSN-like strings *before* prompt construction and response output. Pipeline logs emit metadata only (never raw screen text, OCR payloads, or user queries). See [DATA_HANDLING.md](DATA_HANDLING.md).
+3. **Consent Revocation Lifecycle:** Thread-safe `RLock` + monotonic `_consent_epoch` ensures withdrawal stops capture immediately, clears pending observations, blocks in-flight capture/OCR results from re-entering even after re-grant, and never restores withdrawn data.
+4. **Per-Stage Monotonic Latency Instrumentation (`latency.py`, `examples/w3_benchmark.py`):** `LatencyRecorder` records `observation_validation`, `capture`, `ocr_vision`, `context_building`, `prompt_construction`, `llm_adapter`, `grounding_and_validation`, and `total_ms` via `time.perf_counter_ns()` with zero payload data.
+5. **Prompt Version Registry:** Single canonical versioned prompt under `src/w3_context_reasoning/prompts/v1/` documented in [PROMPT_VERSIONS.md](PROMPT_VERSIONS.md).
+6. **CI Workflow:** Offline mock-mode workflow added at `.github/workflows/ci.yml`.
+
 ---
 
 ## 4. Directory Structure
 
 ```
 W3-CONTEXT-REASONING/
-├── docs/w3/README.md                      # W3 Week 1 & Week 2 documentation
-├── examples/w3_demo.py                    # Standalone 8-scenario demonstration script
+├── docs/w3/README.md                      # W3 Week 1-4 documentation
+├── docs/w3/DATA_HANDLING.md               # Privacy, retention, redaction & consent spec
+├── docs/w3/PROMPT_VERSIONS.md             # Canonical prompt version registry
+├── .github/workflows/ci.yml               # Offline mock-mode CI workflow
+├── examples/w3_demo.py                    # Standalone Week 2 & Week 3 demonstration script
+├── examples/w3_benchmark.py               # Mock-mode monotonic latency benchmark script
 ├── src/w3_context_reasoning/              # W3 core package
 │   ├── __init__.py                        # Public exports (Week 1 + Week 2)
 │   ├── clock.py                           # Deterministic clock & ISO timestamp parser
@@ -180,6 +193,7 @@ W3-CONTEXT-REASONING/
 │   ├── observations.py                    # Week 3 trustworthy observation pipeline (D15-D16)
 │   ├── security.py                        # Week 3 prompt-injection defence & output guard (D19-D20)
 │   ├── workflow.py                        # Week 3 WorkflowProposal handoff & approval gate (D19-D20)
+│   ├── latency.py                         # Week 4 monotonic per-stage latency instrumentation (D25-D27)
 │   ├── fixtures.py                        # Safe synthetic frames & demonstration fixtures
 │   └── prompts/                           # Versioned prompt management
 │       ├── __init__.py
@@ -203,7 +217,12 @@ W3-CONTEXT-REASONING/
     ├── test_grounded_answering.py
     ├── test_prompt_injection_security.py
     ├── test_workflow_handoff.py
-    └── test_week3_integration_gate.py
+    ├── test_week3_integration_gate.py
+    ├── golden_dataset.json
+    ├── test_golden_dataset.py
+    ├── test_privacy_redaction.py
+    ├── test_consent_revocation.py
+    └── test_latency_instrumentation.py
 ```
 
 ---
@@ -226,17 +245,38 @@ W3-CONTEXT-REASONING/
 ## 6. Installation & Prerequisites
 
 - **Python Version:** Python 3.10+ (Tested with Python 3.13.5).
-- **Dependencies:** Standard library only (`dataclasses`, `typing`, `json`, `time`, `datetime`, `re`, `math`, `uuid`, `unittest`).
-- **External Network Access:** None required (100% offline).
+- **Dependencies:** Standard library only (`dataclasses`, `typing`, `json`, `time`, `datetime`, `re`, `math`, `uuid`, `hashlib`, `statistics`, `threading`, `unicodedata`, `unittest`).
+- **Setup (clean clone):**
+
+```bash
+git clone https://github.com/vinayvinay98806-wq/ACADEMIAAI-AI-VOICEBOT.git
+cd ACADEMIAAI-AI-VOICEBOT
+python -m pip install --no-build-isolation -e .
+python -m pip install pytest
+```
+
+- **External Network Access:** None required for runtime or tests (100% offline).
 
 ---
 
 ## 7. Running the Tests
 
-To run the complete repository test suite (230 tests, 324 subtests):
+To run the complete repository test suite (Week 1–4 + Worker 1 audio):
 
 ```bash
 py -m pytest -q
+```
+
+To run Week 4 release-gate suites specifically:
+
+```bash
+py -m pytest tests/test_context_reasoning/test_golden_dataset.py tests/test_context_reasoning/test_privacy_redaction.py tests/test_context_reasoning/test_consent_revocation.py tests/test_context_reasoning/test_latency_instrumentation.py -q
+```
+
+To run the reproducible **mock-mode** latency benchmark (not real-provider performance):
+
+```bash
+py examples/w3_benchmark.py --runs 50
 ```
 
 To run Week 3 test suites specifically:
@@ -318,6 +358,6 @@ py examples/w3_demo.py
 2. **Synthetic Frames Only:** Desktop capturing is mocked using synthetic frame payloads to ensure 100% privacy compliance and prevent unintended capture of student PII.
 3. **Token Approximation:** Uses a character-based heuristic (`ceil(chars / approx_chars_per_token)`). When integrating real models, a provider-specific tokenizer (e.g., BPE) may be substituted.
 4. **Cooperative Daemon-Thread Timeout:** `_run_with_timeout()` enforces real wall-clock deadlines cross-platform without blocking the caller, but pure Python cannot forcibly terminate a hung daemon thread; a real HTTP provider adapter should also pass network-level socket/read timeouts.
-5. **Single-Request Consent Scope in Pipeline:** When `ContextReasoningPipeline.process(..., capture_consent=True)` sets consent on its adapter, consent remains enabled on that adapter instance until explicitly revoked via `adapter.set_consent(False)`. For session-level withdrawal with immediate pending-queue clearing, use `TrustworthyObservationPipeline.withdraw_consent()`.
+5. **Scoped Capture Consent in Pipeline:** `ContextReasoningPipeline.process(..., capture_consent=True)` restores its attached `capture_adapter.config.consent_granted` state in a `finally` block so single-call consent cannot persist beyond the call. For session-level withdrawal with immediate pending-queue clearing, use `TrustworthyObservationPipeline.withdraw_consent()`.
 6. **Heuristic Prompt-Injection Defence:** `detect_prompt_injection()` and `extract_safe_evidence_text()` use deterministic regex heuristics as defense-in-depth alongside structural trust separation and output validation; they cannot guarantee immunity against novel adversarial phrasing in live LLMs.
 7. **Absent External Modules:** STT/transcription, backend/UI, and a real downstream workflow executor are outside this repository's current scope; W3 provides schema-validated mock adapter boundaries only (`WorkflowHandoffAdapter`).

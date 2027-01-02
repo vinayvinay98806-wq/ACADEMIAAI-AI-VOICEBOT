@@ -16,6 +16,7 @@ from .clock import get_current_timestamp, is_time_frozen
 from .security import (
     detect_prompt_injection,
     extract_safe_evidence_text,
+    redact_sensitive_text,
     validate_output_safety,
 )
 
@@ -195,6 +196,13 @@ class DeterministicMockReasoningEngine:
             confidence = 0.40
             status = "clarification_needed"
             grounded_source_ids = []
+
+        # Redact any sensitive strings before emitting response text
+        response_text, redaction_rules = redact_sensitive_text(response_text)
+        if redaction_rules:
+            reasoning_steps.append(
+                f"Step 4b: Redacted sensitive data categories ({redaction_rules}) before returning output."
+            )
 
         reasoning_steps.append(
             f"Step 5: Emitted response with status '{status}' and confidence {confidence:.2f}."

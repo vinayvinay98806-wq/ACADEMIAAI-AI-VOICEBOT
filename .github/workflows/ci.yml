@@ -1,0 +1,50 @@
+name: W3 Context & Reasoning CI
+
+on:
+  push:
+    branches:
+      - main
+      - "feature/w3-**"
+      - "feat/w3-**"
+  pull_request:
+    branches:
+      - main
+      - "feat/w3-**"
+      - "feature/w3-**"
+
+jobs:
+  test:
+    name: Offline Mock-Mode Test & Release Gate
+    runs-on: ubuntu-latest
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install package in editable mode (zero runtime dependencies)
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install --no-build-isolation -e .
+          python -m pip install pytest
+
+      - name: Run full regression suite (Week 1-4)
+        run: python -m pytest -q
+
+      - name: Run golden dataset tests
+        run: python -m pytest tests/test_context_reasoning/test_golden_dataset.py -q
+
+      - name: Run offline demo script
+        run: python examples/w3_demo.py
+
+      - name: Run mock-mode latency benchmark (smoke)
+        run: python examples/w3_benchmark.py --runs 10
+
+      - name: Verify whitespace integrity
+        run: git diff --check

@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 from ..schemas import ReasoningRequest
+from ..security import redact_sensitive_text
 
 _VALID_VERSION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*$")
 
@@ -120,14 +121,18 @@ class PromptManager:
 
     def _sanitize_untrusted_text(self, text: str) -> str:
         """
-        Escapes XML-like delimiter tokens, role tags, comments, and CDATA markers
-        in untrusted input to prevent tag breakouts and prompt injection.
+        Redacts sensitive data (emails, tokens, passwords, API keys) and escapes
+        XML-like delimiter tokens, role tags, comments, and CDATA markers in untrusted
+        input before prompt construction.
         """
         if not isinstance(text, str):
             raise TypeError(f"Untrusted text must be a str, got {type(text).__name__}.")
 
+        # Redact sensitive values before constructing prompts
+        sanitized, _ = redact_sensitive_text(text)
+
         # Neutralize XML comments and CDATA wrappers
-        sanitized = text.replace("<!--", "&lt;!--").replace("-->", "--&gt;")
+        sanitized = sanitized.replace("<!--", "&lt;!--").replace("-->", "--&gt;")
         sanitized = sanitized.replace("<![CDATA[", "&lt;![CDATA[").replace("]]>", "]]&gt;")
 
         # Escape closed and unclosed trusted_*/untrusted_* delimiter tags (case/whitespace/attr-insensitive)

@@ -74,7 +74,8 @@ from .llm_adapter import (
     LLMMalformedResponseError,
     LLMValidationError,
 )
-from .security import SecurityValidationError, validate_output_safety
+from .security import SecurityValidationError, redact_sensitive_text, validate_output_safety
+from .latency import LatencyRecorder, PipelineLatencyReport
 
 logger = logging.getLogger(__name__)
 
@@ -116,6 +117,7 @@ class ContextReasoningPipeline:
         self.prompt_manager = prompt_manager or PromptManager()
         self.llm_client = llm_client or MockLLMClient()
         self.safe_fallback_on_error = safe_fallback_on_error
+        self.last_latency_report: Optional[PipelineLatencyReport] = None
 
     def process(
         self,
@@ -129,136 +131,175 @@ class ContextReasoningPipeline:
         1. Validates input request.
         2. Optionally captures and extracts screen state if consent is granted.
         3. Bounds and ranks context items, references, and screen context.
-        4. Renders prompt enforcing structural trust boundaries.
+        4. Renders prompt enforcing structural trust boundaries and redaction.
         5. Invokes LLM client with timeouts, retries, and JSON decoding.
-        6. Validates output schema and grounding authenticity.
-        7. Returns final ReasoningResult.
+        6. Validates output schema, grounding authenticity, and safety.
+        7. Records privacy-safe per-stage monotonic latency in ``self.last_latency_report``.
+        8. Returns final ReasoningResult.
         """
-        # 1. Strict input validation
-        validate_request(request)
+        req_id = request.request_id if isinstance(request, ReasoningRequest) else "invalid"
+        mode = "mock" if getattr(getattr(self.llm_client, "config", None), "mock_mode", True) else "live"
+        recorder = LatencyRecorder(request_id=req_id, mode=mode)
 
-        audit: List[str] = [
-            f"Pipeline start for request '{request.request_id}', session '{request.session_id}'."
-        ]
+        try:
+            # 1. Strict input / observation validation
+            with recorder.measure("observation_validation"):
+                validate_request(request)
 
-        active_screen_context: Optional[ScreenContext] = request.screen_context
+            audit: List[str] = [
+                f"Pipeline start for request '{request.request_id}', session '{request.session_id}'."
+            ]
+            logger.info(
+                "w3_pipeline_start request_id=%s session_id=%s mode=%s capture_consent=%s",
+                request.request_id,
+                request.session_id,
+                mode,
+                capture_consent,
+            )
 
-        # 2. Opt-in Capture & Vision Processing
-        # Screen capture only occurs if explicit consent is provided
-        if capture_consent:
-            audit.append("Explicit capture consent provided; invoking capture adapter.")
-            self.capture_adapter.set_consent(True)
+            active_screen_context: Optional[ScreenContext] = request.screen_context
+
+            # 2. Opt-in Capture & Vision Processing (consent strictly scoped to this call)
+            if capture_consent:
+                audit.append("Explicit capture consent provided; invoking capture adapter.")
+                prev_consent = self.capture_adapter.config.consent_granted
+                self.capture_adapter.set_consent(True)
+                try:
+                    with recorder.measure("capture"):
+                        frame: CapturedFrame = self.capture_adapter.capture(
+                            active_window=(
+                                request.screen_context.active_window_title
+                                if request.screen_context
+                                else None
+                            ),
+                            scenario=capture_scenario or "binary_search_tree",
+                        )
+                        self.capture_validator.validate_frame(frame, self.capture_adapter.config)
+                    audit.append(f"Captured synthetic frame '{frame.frame_id}' ({frame.width}x{frame.height}).")
+
+                    with recorder.measure("ocr_vision"):
+                        ocr_result: OCRResult = self.vision_adapter.extract_text(frame)
+                        active_screen_context = ocr_result.to_screen_context(capture_enabled=True)
+                    audit.append(
+                        f"OCR extracted text (confidence: {ocr_result.confidence_score:.2f}) from frame '{frame.frame_id}'."
+                    )
+
+                except Exception as cap_err:
+                    safe_err, _ = redact_sensitive_text(str(cap_err))
+                    audit.append(f"Capture/Vision step encountered error: {safe_err}")
+                    logger.warning(
+                        "w3_pipeline_capture_error request_id=%s error_type=%s",
+                        request.request_id,
+                        type(cap_err).__name__,
+                    )
+                    if not self.safe_fallback_on_error:
+                        raise
+                finally:
+                    self.capture_adapter.set_consent(prev_consent)
+            else:
+                recorder.record_skipped("capture")
+                recorder.record_skipped("ocr_vision")
+                # When consent is not granted, ensure capture_enabled is False
+                if active_screen_context and active_screen_context.capture_enabled:
+                    raise CaptureConsentError(
+                        "ScreenContext requested capture_enabled=True but pipeline capture_consent was not granted."
+                    )
+                audit.append("Screen capture disabled (consent not granted).")
+
+            # 3. Bounded Context Building
+            with recorder.measure("context_building"):
+                built_context: BuiltContext = self.context_builder.build_context(
+                    user_query=request.user_query,
+                    context_items=request.context_items,
+                    source_references=request.source_references,
+                    screen_context=active_screen_context,
+                )
+            audit.extend(built_context.audit_log)
+
+            # Assemble bounded ReasoningRequest
+            bounded_request = ReasoningRequest(
+                request_id=request.request_id,
+                session_id=request.session_id,
+                user_query=request.user_query,
+                screen_context=built_context.screen_context,
+                context_items=built_context.selected_context_items,
+                source_references=built_context.selected_source_references,
+                prompt_version=request.prompt_version,
+                parameters=request.parameters,
+            )
+
+            # 4. Render versioned prompt with redaction & structural trust isolation
+            with recorder.measure("prompt_construction"):
+                rendered_prompt: RenderedPrompt = self.prompt_manager.render_prompt(bounded_request)
+            audit.append(f"Rendered prompt version '{rendered_prompt.version}' with trust boundaries.")
+
+            # 5. Invoke LLM Client Adapter with retries and timeout management
             try:
-                # Capture synthetic frame
-                frame: CapturedFrame = self.capture_adapter.capture(
-                    active_window=(
-                        request.screen_context.active_window_title
-                        if request.screen_context
-                        else None
-                    ),
-                    scenario=capture_scenario or "binary_search_tree",
+                with recorder.measure("llm_adapter"):
+                    result = self.llm_client.generate_reasoning_result(
+                        request=bounded_request,
+                        rendered_prompt=rendered_prompt,
+                    )
+                audit.append(f"LLM generated response with status '{result.status}'.")
+
+                # 6. Validate output schema, grounding (against bounded request incl. captured frame), and safety
+                with recorder.measure("grounding_and_validation"):
+                    validate_result(result, original_request=bounded_request)
+                    validate_output_safety(
+                        result.response_text,
+                        system_instruction=rendered_prompt.system_instruction,
+                    )
+                audit.append("Output validated successfully against schema, grounding, and safety checks.")
+
+                # Append pipeline audit trace to result steps
+                updated_steps = list(result.reasoning_steps) + [
+                    f"Pipeline: {entry}" for entry in audit if "Pipeline" not in entry and "ContextBuilder" not in entry
+                ]
+                result.reasoning_steps = updated_steps
+                logger.info(
+                    "w3_pipeline_complete request_id=%s status=%s grounded_count=%d",
+                    request.request_id,
+                    result.status,
+                    len(result.grounded_sources),
                 )
-                audit.append(f"Captured synthetic frame '{frame.frame_id}' ({frame.width}x{frame.height}).")
+                return result
 
-                # Validate frame
-                self.capture_validator.validate_frame(frame, self.capture_adapter.config)
-
-                # OCR / Vision extraction
-                ocr_result: OCRResult = self.vision_adapter.extract_text(frame)
-                active_screen_context = ocr_result.to_screen_context(capture_enabled=True)
-                audit.append(
-                    f"OCR extracted text (confidence: {ocr_result.confidence_score:.2f}) from frame '{frame.frame_id}'."
+            except Exception as llm_err:
+                safe_err, _ = redact_sensitive_text(str(llm_err))
+                audit.append(f"LLM/Validation failure: {safe_err}")
+                logger.warning(
+                    "w3_pipeline_failure request_id=%s error_type=%s",
+                    request.request_id,
+                    type(llm_err).__name__,
                 )
-
-            except Exception as cap_err:
-                audit.append(f"Capture/Vision step encountered error: {cap_err}")
                 if not self.safe_fallback_on_error:
                     raise
-        else:
-            # When consent is not granted, ensure capture_enabled is False
-            if active_screen_context and active_screen_context.capture_enabled:
-                raise CaptureConsentError(
-                    "ScreenContext requested capture_enabled=True but pipeline capture_consent was not granted."
+
+                fallback_ts = (
+                    request.parameters.get("timestamp")
+                    or (get_current_timestamp() if is_time_frozen() else (
+                        request.screen_context.timestamp
+                        if request.screen_context and request.screen_context.timestamp
+                        else get_current_timestamp()
+                    ))
                 )
-            audit.append("Screen capture disabled (consent not granted).")
 
-        # 3. Bounded Context Building
-        built_context: BuiltContext = self.context_builder.build_context(
-            user_query=request.user_query,
-            context_items=request.context_items,
-            source_references=request.source_references,
-            screen_context=active_screen_context,
-        )
-        audit.extend(built_context.audit_log)
-
-        # Assemble bounded ReasoningRequest
-        bounded_request = ReasoningRequest(
-            request_id=request.request_id,
-            session_id=request.session_id,
-            user_query=request.user_query,
-            screen_context=built_context.screen_context,
-            context_items=built_context.selected_context_items,
-            source_references=built_context.selected_source_references,
-            prompt_version=request.prompt_version,
-            parameters=request.parameters,
-        )
-
-        # 4. Render versioned prompt with structural trust isolation
-        rendered_prompt: RenderedPrompt = self.prompt_manager.render_prompt(bounded_request)
-        audit.append(f"Rendered prompt version '{rendered_prompt.version}' with trust boundaries.")
-
-        # 5. Invoke LLM Client Adapter with retries and timeout management
-        try:
-            result = self.llm_client.generate_reasoning_result(
-                request=bounded_request,
-                rendered_prompt=rendered_prompt,
-            )
-            audit.append(f"LLM generated response with status '{result.status}'.")
-
-            # 6. Validate output schema, grounding (against bounded request incl. captured frame), and safety
-            validate_result(result, original_request=bounded_request)
-            validate_output_safety(
-                result.response_text,
-                system_instruction=rendered_prompt.system_instruction,
-            )
-            audit.append("Output validated successfully against schema, grounding, and safety checks.")
-
-            # Append pipeline audit trace to result steps
-            updated_steps = list(result.reasoning_steps) + [
-                f"Pipeline: {entry}" for entry in audit if "Pipeline" not in entry and "ContextBuilder" not in entry
-            ]
-            result.reasoning_steps = updated_steps
-
-            return result
-
-        except Exception as llm_err:
-            audit.append(f"LLM/Validation failure: {llm_err}")
-            if not self.safe_fallback_on_error:
-                raise
-
-            fallback_ts = (
-                request.parameters.get("timestamp")
-                or (get_current_timestamp() if is_time_frozen() else (
-                    request.screen_context.timestamp
-                    if request.screen_context and request.screen_context.timestamp
-                    else get_current_timestamp()
-                ))
-            )
-
-            # Graceful fallback response when LLM or validation fails in safe mode
-            fallback_result = ReasoningResult(
-                result_id=f"RES-{request.request_id.replace('REQ-', '')}",
-                request_id=request.request_id,
-                status="error",
-                response_text=(
-                    f"A system error occurred during reasoning processing: {str(llm_err)}. "
-                    "The request has been safely halted without crashing."
-                ),
-                grounded_sources=[],
-                confidence_score=0.0,
-                intent="general_qa",
-                reasoning_steps=audit + [f"Fallback triggered due to error: {type(llm_err).__name__}"],
-                prompt_version=request.prompt_version,
-                created_at=fallback_ts,
-            )
-            return fallback_result
+                # Graceful fallback response when LLM or validation fails in safe mode
+                fallback_result = ReasoningResult(
+                    result_id=f"RES-{request.request_id.replace('REQ-', '')}",
+                    request_id=request.request_id,
+                    status="error",
+                    response_text=(
+                        f"A system error occurred during reasoning processing: {safe_err}. "
+                        "The request has been safely halted without crashing."
+                    ),
+                    grounded_sources=[],
+                    confidence_score=0.0,
+                    intent="general_qa",
+                    reasoning_steps=audit + [f"Fallback triggered due to error: {type(llm_err).__name__}"],
+                    prompt_version=request.prompt_version,
+                    created_at=fallback_ts,
+                )
+                return fallback_result
+        finally:
+            self.last_latency_report = recorder.finalize()

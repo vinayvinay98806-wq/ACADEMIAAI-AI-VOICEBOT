@@ -87,7 +87,15 @@ from .security import (
     SecurityValidationError,
     detect_prompt_injection,
     extract_safe_evidence_text,
+    redact_sensitive_text,
+    redact_sensitive_value,
     validate_output_safety,
+)
+from .latency import (
+    StageTiming,
+    PipelineLatencyReport,
+    LatencyRecorder,
+    summarize_latencies,
 )
 from .workflow import (
     WorkflowHandoffError,
@@ -182,7 +190,13 @@ __all__ = [
     "SecurityValidationError",
     "detect_prompt_injection",
     "extract_safe_evidence_text",
+    "redact_sensitive_text",
+    "redact_sensitive_value",
     "validate_output_safety",
+    "StageTiming",
+    "PipelineLatencyReport",
+    "LatencyRecorder",
+    "summarize_latencies",
     "WorkflowHandoffError",
     "WorkflowHandoffResult",
     "WorkflowHandoffAdapter",
