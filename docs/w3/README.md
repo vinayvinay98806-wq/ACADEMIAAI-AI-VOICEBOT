@@ -251,6 +251,7 @@ W3-CONTEXT-REASONING/
 ```bash
 git clone https://github.com/vinayvinay98806-wq/ACADEMIAAI-AI-VOICEBOT.git
 cd ACADEMIAAI-AI-VOICEBOT
+python -m pip install --upgrade pip setuptools wheel
 python -m pip install --no-build-isolation -e .
 python -m pip install pytest
 ```
