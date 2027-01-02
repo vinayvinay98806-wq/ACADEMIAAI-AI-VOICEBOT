@@ -7,7 +7,7 @@ grounded in provided context items and source references without external API ca
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+import re
 from typing import List, Optional, Set, Tuple
 from .schemas import ReasoningRequest, ReasoningResult, SourceReference
 from .validation import validate_request, validate_result
@@ -32,7 +32,6 @@ STOPWORDS = {
 
 def tokenize(text: str) -> Set[str]:
     """Extracts lowercase alpha-numeric tokens excluding common stopwords."""
-    import re
     words = re.findall(r"[a-zA-Z0-9_]+", text.lower())
     return {w for w in words if w not in STOPWORDS and len(w) > 1}
 
@@ -113,7 +112,8 @@ class DeterministicMockReasoningEngine:
             q_tokens = tokenize(request.user_query)
             if q_tokens.intersection(sc_tokens):
                 if request.screen_context.frame_id:
-                    grounded_source_ids.append(request.screen_context.frame_id)
+                    if request.screen_context.frame_id not in grounded_source_ids:
+                        grounded_source_ids.append(request.screen_context.frame_id)
                     screen_grounded = True
 
         reasoning_steps.append(
@@ -175,16 +175,17 @@ class DeterministicMockReasoningEngine:
 
         result_id = f"RES-{request.request_id.replace('REQ-', '')}"
 
-        # Resolve deterministic timestamp
-        result_timestamp = (
-            timestamp
-            or request.parameters.get("timestamp")
-            or (get_current_timestamp() if is_time_frozen() else (
-                request.screen_context.timestamp
-                if request.screen_context and request.screen_context.timestamp
-                else get_current_timestamp()
-            ))
-        )
+        # Resolve deterministic timestamp without silently hiding invalid overrides
+        if timestamp is not None:
+            result_timestamp = timestamp
+        elif "timestamp" in request.parameters and request.parameters["timestamp"] is not None:
+            result_timestamp = request.parameters["timestamp"]
+        elif is_time_frozen():
+            result_timestamp = get_current_timestamp()
+        elif request.screen_context and request.screen_context.timestamp:
+            result_timestamp = request.screen_context.timestamp
+        else:
+            result_timestamp = get_current_timestamp()
 
         result = ReasoningResult(
             result_id=result_id,

@@ -8,7 +8,6 @@ webcam, audio recording, or student PII is collected or processed.
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
 from typing import Dict, List, Optional
 from .schemas import (
     ScreenContext,
@@ -61,10 +60,28 @@ def create_synthetic_screen_context(
     Creates a synthetic ScreenContext for safe offline testing and demonstration.
 
     SAFETY NOTE:
-    capture_enabled defaults to False. real screenshots are NEVER taken.
+    capture_enabled defaults to False. Real screenshots are NEVER taken.
+
+    Raises:
+        TypeError: If capture_enabled is not a bool or scenario/timestamp has an invalid type.
+        ValueError: If scenario is unknown or timestamp is empty.
     """
-    scene = SYNTHETIC_SCREENS.get(scenario, SYNTHETIC_SCREENS["binary_search_tree"])
-    ts = timestamp or (get_current_timestamp() if is_time_frozen() else DEFAULT_FIXTURE_TIMESTAMP)
+    if not isinstance(scenario, str):
+        raise TypeError(f"Scenario must be a str, got {type(scenario).__name__}.")
+    if scenario not in SYNTHETIC_SCREENS:
+        available = sorted(SYNTHETIC_SCREENS.keys())
+        raise ValueError(
+            f"Unknown synthetic scenario '{scenario}'. Available scenarios: {available}."
+        )
+    if not isinstance(capture_enabled, bool):
+        raise TypeError(f"capture_enabled must be a bool, got {type(capture_enabled).__name__}.")
+    if timestamp is not None and (not isinstance(timestamp, str) or not timestamp.strip()):
+        raise ValueError("timestamp must be a non-empty ISO-8601 string when provided.")
+
+    scene = SYNTHETIC_SCREENS[scenario]
+    ts = timestamp if timestamp is not None else (
+        get_current_timestamp() if is_time_frozen() else DEFAULT_FIXTURE_TIMESTAMP
+    )
     return ScreenContext(
         capture_enabled=capture_enabled,
         frame_id=scene["frame_id"],

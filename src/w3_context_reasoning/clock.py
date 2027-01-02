@@ -23,7 +23,9 @@ def parse_iso_timestamp(ts: Union[str, datetime]) -> datetime:
         if ts.tzinfo is None:
             return ts.replace(tzinfo=timezone.utc)
         return ts.astimezone(timezone.utc)
-    clean_ts = ts.replace("Z", "+00:00")
+    if not isinstance(ts, str) or not ts.strip():
+        raise ValueError(f"Timestamp must be a non-empty ISO-8601 string or datetime, got {ts!r}.")
+    clean_ts = ts[:-1] + "+00:00" if ts.endswith(("Z", "z")) else ts
     dt = datetime.fromisoformat(clean_ts)
     if dt.tzinfo is None:
         dt = dt.replace(tzinfo=timezone.utc)

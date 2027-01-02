@@ -3,6 +3,7 @@ Tests for W3 Context & Reasoning data contracts and schemas.
 """
 
 import unittest
+from w3_context_reasoning.clock import frozen_time_context
 from w3_context_reasoning.schemas import (
     ScreenContext,
     ContextItem,
@@ -106,6 +107,135 @@ class TestSchemas(unittest.TestCase):
         self.assertEqual(reconstructed.result_id, result.result_id)
         self.assertEqual(reconstructed.status, "success")
         self.assertEqual(reconstructed.confidence_score, 0.95)
+
+    def test_from_dict_rejects_non_dict_inputs(self):
+        for cls in (SourceReference, ContextItem, ScreenContext, ReasoningRequest, ReasoningResult):
+            for bad in (None, "str", 123, [], True):
+                with self.subTest(schema=cls.__name__, bad=bad):
+                    with self.assertRaises(TypeError):
+                        cls.from_dict(bad)  # type: ignore[arg-type]
+
+    def test_unsafe_boolean_coercion_rejected(self):
+        for bad_bool in ("false", "true", "0", "1", 0, 1, None, []):
+            with self.subTest(field="untrusted", bad_bool=bad_bool):
+                with self.assertRaises(TypeError):
+                    ContextItem.from_dict({"item_id": "C1", "content": "hi", "untrusted": bad_bool})
+            with self.subTest(field="capture_enabled", bad_bool=bad_bool):
+                with self.assertRaises(TypeError):
+                    ScreenContext.from_dict({"capture_enabled": bad_bool})
+            with self.subTest(field="synthetic", bad_bool=bad_bool):
+                with self.assertRaises(TypeError):
+                    ScreenContext.from_dict({"synthetic": bad_bool})
+
+    def test_numeric_fields_reject_bool_strings_and_non_finite(self):
+        for bad_type in (True, False, "0.5", None, []):
+            with self.subTest(field="relevance_score", bad_type=bad_type):
+                with self.assertRaises(TypeError):
+                    SourceReference.from_dict(
+                        {"source_id": "R1", "title": "T", "snippet": "S", "relevance_score": bad_type}
+                    )
+            with self.subTest(field="confidence_score", bad_type=bad_type):
+                with self.assertRaises(TypeError):
+                    ReasoningResult.from_dict(
+                        {"result_id": "RS1", "request_id": "RQ1", "status": "success", "response_text": "ok", "confidence_score": bad_type}
+                    )
+
+        for non_finite in (float("nan"), float("inf"), float("-inf")):
+            with self.subTest(field="relevance_score", non_finite=non_finite):
+                with self.assertRaises(ValueError):
+                    SourceReference.from_dict(
+                        {"source_id": "R1", "title": "T", "snippet": "S", "relevance_score": non_finite}
+                    )
+            with self.subTest(field="confidence_score", non_finite=non_finite):
+                with self.assertRaises(ValueError):
+                    ReasoningResult.from_dict(
+                        {"result_id": "RS1", "request_id": "RQ1", "status": "success", "response_text": "ok", "confidence_score": non_finite}
+                    )
+
+    def test_malformed_nested_and_optional_fields_rejected(self):
+        # screen_context malformed non-None values
+        for bad_screen in ({}, [], "bad", False, 0):
+            with self.subTest(bad_screen=bad_screen):
+                if bad_screen == {}:
+                    obj = ReasoningRequest.from_dict(
+                        {"request_id": "R", "session_id": "S", "user_query": "Q", "screen_context": bad_screen}
+                    )
+                    self.assertIsNotNone(obj.screen_context)
+                else:
+                    with self.assertRaises(TypeError):
+                        ReasoningRequest.from_dict(
+                            {"request_id": "R", "session_id": "S", "user_query": "Q", "screen_context": bad_screen}
+                        )
+
+        # context_items / source_references must be lists of dicts
+        for bad_list in (None, "bad", {}, 123, ["not-a-dict"], [123]):
+            with self.subTest(bad_list=bad_list):
+                with self.assertRaises(TypeError):
+                    ReasoningRequest.from_dict(
+                        {"request_id": "R", "session_id": "S", "user_query": "Q", "context_items": bad_list}
+                    )
+                with self.assertRaises(TypeError):
+                    ReasoningRequest.from_dict(
+                        {"request_id": "R", "session_id": "S", "user_query": "Q", "source_references": bad_list}
+                    )
+
+        # metadata / parameters must be dicts
+        with self.assertRaises(TypeError):
+            ContextItem.from_dict({"item_id": "C1", "content": "hi", "metadata": None})
+        with self.assertRaises(TypeError):
+            ScreenContext.from_dict({"metadata": ["not", "dict"]})
+        with self.assertRaises(TypeError):
+            ReasoningRequest.from_dict({"request_id": "R", "session_id": "S", "user_query": "Q", "parameters": "bad"})
+
+        # optional str fields must be str or None
+        with self.assertRaises(TypeError):
+            SourceReference.from_dict({"source_id": "R1", "title": "T", "snippet": "S", "uri_or_path": 42})
+        with self.assertRaises(TypeError):
+            ScreenContext.from_dict({"frame_id": 123})
+        with self.assertRaises(TypeError):
+            ScreenContext.from_dict({"ocr_extracted_text": ["line1"]})
+        with self.assertRaises(TypeError):
+            ScreenContext.from_dict({"active_window_title": True})
+
+        # list of str fields on ReasoningResult
+        with self.assertRaises(TypeError):
+            ReasoningResult.from_dict({"result_id": "RS", "request_id": "RQ", "grounded_sources": "R1"})
+        with self.assertRaises(TypeError):
+            ReasoningResult.from_dict({"result_id": "RS", "request_id": "RQ", "grounded_sources": [123]})
+        with self.assertRaises(TypeError):
+            ReasoningResult.from_dict({"result_id": "RS", "request_id": "RQ", "reasoning_steps": [None]})
+
+    def test_timestamp_none_uses_clock_and_wrong_type_raises(self):
+        frozen_ts = "2026-10-28T12:00:00+00:00"
+        with frozen_time_context(frozen_ts):
+            item = ContextItem.from_dict({"item_id": "C1", "content": "hi", "timestamp": None})
+            res = ReasoningResult.from_dict(
+                {"result_id": "RS1", "request_id": "RQ1", "status": "success", "response_text": "ok", "created_at": None}
+            )
+            self.assertEqual(item.timestamp, frozen_ts)
+            self.assertEqual(res.created_at, frozen_ts)
+
+        with self.assertRaises(TypeError):
+            ContextItem.from_dict({"item_id": "C1", "content": "hi", "timestamp": 12345})
+        with self.assertRaises(TypeError):
+            ReasoningResult.from_dict(
+                {"result_id": "RS1", "request_id": "RQ1", "status": "success", "response_text": "ok", "created_at": 12345}
+            )
+
+    def test_defensive_copy_on_serialization_and_deserialization(self):
+        raw = {
+            "request_id": "REQ-COPY",
+            "session_id": "SESS-COPY",
+            "user_query": "Q",
+            "parameters": {"nested": {"k": "v"}},
+        }
+        req = ReasoningRequest.from_dict(raw)
+        raw["parameters"]["nested"]["k"] = "mutated"
+        self.assertEqual(req.parameters["nested"]["k"], "v")
+
+        out = req.to_dict()
+        out["parameters"]["nested"]["k"] = "mutated-again"
+        self.assertEqual(req.parameters["nested"]["k"], "v")
 
 
 if __name__ == "__main__":

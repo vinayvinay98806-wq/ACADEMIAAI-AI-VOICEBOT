@@ -16,6 +16,7 @@
     "system_block": "trusted_system_instruction",
     "query_block": "untrusted_student_query",
     "screen_block": "untrusted_screen_context",
-    "context_block": "untrusted_retrieved_context"
+    "context_block": "untrusted_retrieved_context",
+    "source_block": "untrusted_source_references"
   }
 }

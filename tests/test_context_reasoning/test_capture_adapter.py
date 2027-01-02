@@ -166,6 +166,118 @@ class TestCaptureAdapter(unittest.TestCase):
         self.assertGreater(frame.size_bytes, 0)
         self.assertIsInstance(frame.to_dict(), dict)
 
+    def test_capture_config_rejects_unsafe_coercion_and_invalid_values(self):
+        """CaptureConfig rejects string bools, bool numerics, negative intervals, and bad formats."""
+        for bad_dict in (
+            "not-a-dict",
+            {"consent_granted": "false"},
+            {"consent_granted": 1},
+            {"allow_synthetic_only": "false"},
+            {"sampling_interval_seconds": True},
+            {"sampling_interval_seconds": -0.5},
+            {"sampling_interval_seconds": float("nan")},
+            {"sampling_interval_seconds": float("inf")},
+            {"max_width": 0},
+            {"max_width": True},
+            {"max_height": -10},
+            {"max_size_bytes": 0},
+            {"allowed_formats": "png"},
+            {"allowed_formats": []},
+            {"allowed_formats": ["png", ""]},
+        ):
+            with self.subTest(bad_dict=bad_dict):
+                with self.assertRaises(CaptureValidationError):
+                    CaptureConfig.from_dict(bad_dict)  # type: ignore[arg-type]
+
+        with self.assertRaises(CaptureValidationError):
+            self.adapter.set_consent("true")  # type: ignore[arg-type]
+
+    def test_frame_edge_cases_and_unknown_scenario_rejected(self):
+        """Validates frame field types, byte payloads, sampling edge cases, and unknown scenarios."""
+        validator = CaptureValidator()
+
+        # Invalid frame fields
+        bad_frames = [
+            "not-a-frame",
+            CapturedFrame(
+                frame_id="   ",
+                timestamp="2026-01-01T00:00:00Z",
+                width=100, height=100, format="png", data="ok", synthetic=True,
+            ),
+            CapturedFrame(
+                frame_id="F-BAD-TS",
+                timestamp="2026-01-01T00:00:00",  # naive, no tz
+                width=100, height=100, format="png", data="ok", synthetic=True,
+            ),
+            CapturedFrame(
+                frame_id="F-BOOL-DIM",
+                timestamp="2026-01-01T00:00:00Z",
+                width=True, height=100, format="png", data="ok", synthetic=True,  # type: ignore[arg-type]
+            ),
+            CapturedFrame(
+                frame_id="F-BAD-SYNTH",
+                timestamp="2026-01-01T00:00:00Z",
+                width=100, height=100, format="png", data="ok", synthetic="true",  # type: ignore[arg-type]
+            ),
+            CapturedFrame(
+                frame_id="F-BAD-DATA",
+                timestamp="2026-01-01T00:00:00Z",
+                width=100, height=100, format="png", data=None, synthetic=True,  # type: ignore[arg-type]
+            ),
+            CapturedFrame(
+                frame_id="F-BIG-BYTES",
+                timestamp="2026-01-01T00:00:00Z",
+                width=100, height=100, format="png", data=b"\x00" * 5001, synthetic=True,
+            ),
+            CapturedFrame(
+                frame_id="F-BIG-UTF8",
+                timestamp="2026-01-01T00:00:00Z",
+                width=100, height=100, format="png", data="é" * 3000, synthetic=True,  # 6000 bytes
+            ),
+            CapturedFrame(
+                frame_id="F-BAD-META",
+                timestamp="2026-01-01T00:00:00Z",
+                width=100, height=100, format="png", data="ok", synthetic=True, metadata="bad",  # type: ignore[arg-type]
+            ),
+        ]
+        for bad_frame in bad_frames:
+            with self.subTest(bad_frame=bad_frame):
+                with self.assertRaises(CaptureValidationError):
+                    validator.validate_frame(bad_frame, self.config)  # type: ignore[arg-type]
+
+        # Unknown scenario is explicitly rejected
+        self.adapter.set_consent(True)
+        with self.assertRaises(ValueError) as ctx:
+            self.adapter.capture(scenario="unknown_scenario")
+        self.assertIn("Unknown synthetic capture scenario", str(ctx.exception))
+
+        # Invalid current_time_override rejected
+        with self.assertRaises(CaptureValidationError):
+            self.adapter.capture(current_time_override=True)  # type: ignore[arg-type]
+
+        # Exact sampling boundary allowed
+        self.adapter.capture(current_time_override=1000.0)
+        frame_exact = self.adapter.capture(current_time_override=1001.0)
+        self.assertIsNotNone(frame_exact)
+
+        # Defensive metadata copy in to_dict
+        d = frame_exact.to_dict()
+        d["metadata"]["injected"] = True
+        self.assertNotIn("injected", frame_exact.metadata)
+
+    def test_register_scenario_validation(self):
+        """register_scenario validates name, window, content, dimensions, and frame_id."""
+        with self.assertRaises(ValueError):
+            self.adapter.register_scenario("", "Win", "content")
+        with self.assertRaises(ValueError):
+            self.adapter.register_scenario("s1", "  ", "content")
+        with self.assertRaises(TypeError):
+            self.adapter.register_scenario("s1", "Win", 123)  # type: ignore[arg-type]
+        with self.assertRaises(ValueError):
+            self.adapter.register_scenario("s1", "Win", "content", width=True)  # type: ignore[arg-type]
+        with self.assertRaises(ValueError):
+            self.adapter.register_scenario("s1", "Win", "content", frame_id="  ")
+
 
 if __name__ == "__main__":
     unittest.main()
