@@ -79,31 +79,39 @@ The integrated Week 2 reasoning pipeline connects seven modular stages:
 
 ## 3. Key Components & Interfaces
 
-### A. Opt-in Capture Adapter (`w3_context_reasoning/capture.py`)
-- `CaptureConfig`: Configuration with `consent_granted: bool = False` (default), `sampling_interval_seconds: float = 2.0`, `max_width: int = 1920`, `max_height: int = 1080`, `max_size_bytes: int = 5_000_000`, `allow_synthetic_only: bool = True`.
-- `CapturedFrame`: Encapsulates frame payload, format, dimensions, timestamps, active window, and synthetic flags.
-- `CaptureValidator`: Validates consent, frame dimensions, byte sizes, formats, and sampling rates.
-- `SyntheticCaptureAdapter`: Generates and validates synthetic test frames for academic slide/code scenarios.
+### A. Opt-in Capture Adapter (`src/w3_context_reasoning/capture.py`)
+- `CaptureConfig`: Validated configuration (`__post_init__` + strict `from_dict`) with `consent_granted: bool = False` (default), `sampling_interval_seconds: float = 2.0`, `max_width: int = 1920`, `max_height: int = 1080`, `max_size_bytes: int = 5_000_000`, `allowed_formats = ("png", "jpeg", "rgb_synthetic")`, `allow_synthetic_only: bool = True`.
+- `CapturedFrame`: Encapsulates frame payload, format, dimensions, timezone-aware ISO-8601 timestamp, active window, and synthetic flag; `to_dict()` returns a defensive copy of `metadata`.
+- `CaptureValidator`: Validates configuration invariants, consent, frame field types, dimensions, UTF-8/byte payload sizes, formats, and sampling rates.
+- `SyntheticCaptureAdapter`: Generates and validates deterministic synthetic test frames for academic slide/code scenarios and rejects unknown scenarios explicitly with `ValueError`.
+- **Consent & Revocation:** Capture starts disabled (`consent_granted=False`). Call `adapter.set_consent(True)` to opt in for synthetic capture and `adapter.set_consent(False)` to revoke consent immediately; subsequent capture attempts raise `CaptureConsentError`. Only strict booleans are accepted.
 - Exceptions: `CaptureConsentError`, `CaptureValidationError`, `SamplingRateExceededError`.
 
-### B. OCR / Vision Adapter (`w3_context_reasoning/vision.py`)
+### B. OCR / Vision Adapter (`src/w3_context_reasoning/vision.py`)
 - `OCRVisionAdapter`: Abstract interface defining `extract_text(frame: CapturedFrame) -> OCRResult`.
-- `MockOCRVisionAdapter`: Deterministic extractor parsing frame payloads, calculating confidence scores, and extracting lines.
-- `OCRResult`: Structured extraction results (`extracted_text`, `confidence_score`, `lines`, `active_window`, `to_screen_context()`).
+- `MockOCRVisionAdapter`: Deterministic extractor parsing UTF-8/string frame payloads, validating `default_confidence` in `[0.0, 1.0]` (rejecting booleans and non-finite values), validating frame metadata types/timestamps, calculating confidence scores, and extracting lines.
+- `OCRResult`: Strictly validated structured extraction result (`frame_id`, `extracted_text`, `confidence_score`, `lines`, `detected_language`, timezone-aware `timestamp`, `active_window`, `metadata`). Rejects unsafe `from_dict()` coercions and converts safely into Week 1 `ScreenContext` via `to_screen_context(capture_enabled=...)` (preserving `metadata["synthetic"]` when set).
 - Exceptions: `VisionError`, `InvalidFrameError`, `ExtractionError`.
 
-### C. Bounded Context Builder (`w3_context_reasoning/context_builder.py`)
-- `ContextBuilderConfig`: `max_token_budget: int = 1500`, `max_context_entries: int = 10`, `recency_threshold_seconds: float = 3600.0`, `relevance_threshold: float = 0.20`, `stale_context_threshold_seconds: float = 7200.0`, `approx_chars_per_token: float = 4.0`.
-- `ContextBuilder`: Implements deterministic token budgeting, recency scoring, relevance scoring via token overlap, deduplication, and stale data eviction.
-- `BuiltContext`: Bounded items, source references, screen context, and audit log.
+### C. Bounded Context Builder (`src/w3_context_reasoning/context_builder.py`)
+- `ContextBuilderConfig`: Strictly validated (`__post_init__` + `validate()` + strict `from_dict`) with `max_token_budget: int = 1500` (`>= 0`), `max_context_entries: int = 10` (`>= 0`), `recency_threshold_seconds: float = 3600.0` (`> 0`), `relevance_threshold: float = 0.20` (`[0.0, 1.0]`), `stale_context_threshold_seconds: float = 7200.0` (`>= 0`), `approx_chars_per_token: float = 4.0` (`> 0`).
+- `ContextBuilder`:
+  - **Stale filtering:** Drops items strictly older than `stale_context_threshold_seconds`; items exactly at the threshold are retained.
+  - **Timestamp handling:** Normalizes UTC-aware/naive timestamps safely, treats missing/invalid/date-only timestamps as non-stale with neutral recency `0.5` (logged in `audit_log`), and clamps future timestamps to `0.0` elapsed time (recency `1.0`, logged in `audit_log`).
+  - **Deduplication & ranking:** Deduplicates by ID and normalized content/snippet, scores sources by relevance (`0.7 * overlap + 0.3 * base_score`) and context items by `0.6 * relevance + 0.4 * recency`, with deterministic tie-breaking `(-score, id)`.
+  - **Token budgeting:** Uses `ceil(len(text) / approx_chars_per_token)`, allocates budget to enabled screen context → source references → context items (up to `max_context_entries`), and guarantees `total_approx_tokens <= max_token_budget`.
+- `BuiltContext`: Bounded items, source references, screen context, token total, dropped count (including budget-exceeded screen context), and audit log.
 
-### D. LLM Client Adapter (`w3_context_reasoning/llm_adapter.py`)
-- `LLMConfig`: `model_name: str`, `timeout_seconds: float = 2.0`, `max_retries: int = 2`, `retry_backoff_seconds: float = 0.02`, `mock_mode: bool = True`.
+### D. LLM Client Adapter (`src/w3_context_reasoning/llm_adapter.py`)
+- `LLMConfig`: Strictly validated (`__post_init__` + `validate()` + strict `from_dict`) with `model_name: str = "mock-academic-llm-v1"`, `timeout_seconds: float = 2.0` (`> 0`), `max_retries: int = 2` (`>= 0`), `retry_backoff_seconds: float = 0.02` (`>= 0`), `temperature: float = 0.0` (`[0.0, 2.0]`), `mock_mode: bool = True` (strict `bool`).
 - `LLMClientAdapter`: Abstract client interface for LLM dispatch.
-- `MockLLMClient`: Generates deterministic JSON responses matching `ReasoningResult` schemas, implements timeout handling, configurable retries, and strict schema validation.
+- `MockLLMClient`: Default 100% offline deterministic client returning structured JSON matching `ReasoningResult`:
+  - **Real timeout enforcement:** Executes each attempt inside a cross-platform daemon worker thread guarded by `threading.Event.wait(timeout=effective_timeout)` (honoring `LLMRequest.timeout_seconds` override or `LLMConfig.timeout_seconds`) and raises `LLMTimeoutError` on deadline expiry without blocking.
+  - **Transient-only retry & exponential backoff:** Retries only transient failures (`LLMTimeoutError`, `LLMMalformedResponseError`) up to `max_retries` times with exponential backoff (`retry_backoff_seconds * 2 ** (attempt - 1)`). Non-transient contract/grounding errors (`LLMValidationError`, including missing fields, invalid status, bad field types, and hallucinated sources) fail fast on attempt 1 without retrying.
+  - **Strict validation:** Wraps `ReasoningResult.from_dict()` and `validate_result()` errors into `LLMValidationError`.
 - Exceptions: `LLMClientError`, `LLMTimeoutError`, `LLMMalformedResponseError`, `LLMValidationError`, `MaxRetriesExceededError`.
 
-### E. Integrated Pipeline (`w3_context_reasoning/pipeline.py`)
+### E. Integrated Pipeline (`src/w3_context_reasoning/pipeline.py`)
 - `ContextReasoningPipeline`: Orchestrates end-to-end execution from opt-in capture to validated reasoning result with graceful fallback error recovery.
 
 ---
@@ -111,39 +119,39 @@ The integrated Week 2 reasoning pipeline connects seven modular stages:
 ## 4. Directory Structure
 
 ```
-W3/
-├── README.md                          # Comprehensive Week 1 & Week 2 documentation
-├── AGENTS.md                          # Contributor boundaries & ownership contracts
-├── demo.py                            # Standalone 8-scenario demonstration script
-├── w3_context_reasoning/              # W3 core package
-│   ├── __init__.py                    # Public exports (Week 1 + Week 2)
-│   ├── schemas.py                     # Data contracts (ScreenContext, ReasoningRequest, etc.)
-│   ├── validation.py                  # Strict schema validators & custom exceptions
-│   ├── engine.py                      # Week 1 deterministic mock reasoning engine
-│   ├── capture.py                     # Week 2 opt-in screen capture adapter & validator
-│   ├── vision.py                      # Week 2 OCR/Vision adapter & OCRResult
-│   ├── context_builder.py             # Week 2 bounded context builder & budgeting
-│   ├── llm_adapter.py                 # Week 2 LLM client adapter with retries/timeouts
-│   ├── pipeline.py                    # Week 2 end-to-end integrated reasoning pipeline
-│   ├── fixtures.py                    # Safe synthetic frames & demonstration fixtures
-│   └── prompts/                       # Versioned prompt management
+W3-CONTEXT-REASONING/
+├── docs/w3/README.md                      # W3 Week 1 & Week 2 documentation
+├── examples/w3_demo.py                    # Standalone 8-scenario demonstration script
+├── src/w3_context_reasoning/              # W3 core package
+│   ├── __init__.py                        # Public exports (Week 1 + Week 2)
+│   ├── clock.py                           # Deterministic clock & ISO timestamp parser
+│   ├── schemas.py                         # Canonical data contracts
+│   ├── validation.py                      # Strict schema validators & custom exceptions
+│   ├── engine.py                          # Week 1 deterministic mock reasoning engine
+│   ├── capture.py                         # Week 2 opt-in screen capture adapter & validator
+│   ├── vision.py                          # Week 2 OCR/Vision adapter & OCRResult
+│   ├── context_builder.py                 # Week 2 bounded context builder & budgeting
+│   ├── llm_adapter.py                     # Week 2 LLM client adapter (timeouts & retries)
+│   ├── pipeline.py                        # Week 2 end-to-end integrated reasoning pipeline
+│   ├── fixtures.py                        # Safe synthetic frames & demonstration fixtures
+│   └── prompts/                           # Versioned prompt management
 │       ├── __init__.py
-│       ├── manager.py                 # PromptManager with structural trust separation
+│       ├── manager.py                     # PromptManager with structural trust separation
 │       └── v1/
-│           ├── system_prompt.txt      # v1 trusted system instructions
-│           └── template.json          # v1 metadata & variable specifications
-└── tests/                             # Comprehensive test suite (64 tests)
-    ├── __init__.py
-    ├── test_schemas.py                # Schema serialization & default values
-    ├── test_validation.py             # Validation checks & grounding enforcement
-    ├── test_mock_reasoning.py         # Determinism, intent classification, fallbacks
-    ├── test_prompt_versioning.py      # Version management & prompt injection defense
-    ├── test_safe_capture_defaults.py  # Safe screen capture defaults & synthetic checks
-    ├── test_capture_adapter.py        # Phase 7A: Consent, sampling, dimensions, limits
-    ├── test_ocr_vision_adapter.py     # Phase 7B: Frame extraction, confidence, formats
-    ├── test_context_builder.py        # Phase 7C: Recency, relevance, token budgeting, deduplication
-    ├── test_llm_adapter.py            # Phase 7D: Retries, timeouts, malformed JSON, validation
-    └── test_integration_pipeline.py   # Phase 7E: End-to-end pipeline, fallbacks, capture flows
+│           ├── system_prompt.txt          # v1 trusted system instructions
+│           └── template.json              # v1 metadata & safety delimiters
+└── tests/test_context_reasoning/          # W3 unit, edge-case, and integration tests
+    ├── test_schemas.py
+    ├── test_validation.py
+    ├── test_mock_reasoning.py
+    ├── test_prompt_versioning.py
+    ├── test_safe_capture_defaults.py
+    ├── test_determinism.py
+    ├── test_capture_adapter.py
+    ├── test_ocr_vision_adapter.py
+    ├── test_context_builder.py
+    ├── test_llm_adapter.py
+    └── test_integration_pipeline.py
 ```
 
 ---
@@ -173,52 +181,52 @@ W3/
 
 ## 7. Running the Tests
 
-To run the complete automated test suite (all 64 unit and integration tests):
+To run the complete repository test suite (203 tests, 290 subtests):
 
 ```bash
-py -m unittest discover tests
+py -m pytest -q
 ```
 
-To run individual test suites:
+To run individual W3 test suites:
 
 ```bash
-# Capture Adapter Tests (Phase 7A)
-py -m unittest tests/test_capture_adapter.py
+# Capture Adapter Tests
+py -m pytest tests/test_context_reasoning/test_capture_adapter.py -q
 
-# OCR / Vision Tests (Phase 7B)
-py -m unittest tests/test_ocr_vision_adapter.py
+# OCR / Vision Tests
+py -m pytest tests/test_context_reasoning/test_ocr_vision_adapter.py -q
 
-# Context Builder Tests (Phase 7C)
-py -m unittest tests/test_context_builder.py
+# Context Builder Tests
+py -m pytest tests/test_context_reasoning/test_context_builder.py -q
 
-# LLM Adapter Tests (Phase 7D)
-py -m unittest tests/test_llm_adapter.py
+# LLM Adapter Tests
+py -m pytest tests/test_context_reasoning/test_llm_adapter.py -q
 
-# Integration Pipeline Tests (Phase 7E)
-py -m unittest tests/test_integration_pipeline.py
+# Integration Pipeline Tests
+py -m pytest tests/test_context_reasoning/test_integration_pipeline.py -q
 
-# Week 1 Backward-Compatibility Tests
-py -m unittest tests/test_schemas.py tests/test_validation.py tests/test_mock_reasoning.py tests/test_prompt_versioning.py tests/test_safe_capture_defaults.py
+# Week 1 & Determinism Tests
+py -m pytest tests/test_context_reasoning/test_schemas.py tests/test_context_reasoning/test_validation.py tests/test_context_reasoning/test_mock_reasoning.py tests/test_context_reasoning/test_prompt_versioning.py tests/test_context_reasoning/test_safe_capture_defaults.py tests/test_context_reasoning/test_determinism.py -q
 ```
 
 ---
 
 ## 8. Running the Demonstration
 
-To execute the runnable demonstration showcasing all 8 scenarios:
+To execute the runnable demonstration showcasing all 8 scenarios (synthetic frames and mock LLM only):
 
 ```bash
-py demo.py
+py examples/w3_demo.py
 ```
 
 ### Demonstration Scenarios Covered:
 1. **Scenario 1:** Screen capture disabled by default (raises `CaptureConsentError`).
-2. **Scenario 2:** Explicitly enabled synthetic capture with full metadata verification.
-3. **Scenario 3:** OCR/Vision mock processing with structured line extraction and confidence scores.
-4. **Scenario 4:** Context selection based on relevance and recency scoring.
+2. **Scenario 2:** Explicitly enabled synthetic capture followed by consent revocation (re-enforcing `CaptureConsentError`).
+3. **Scenario 3:** OCR/Vision mock processing with structured line extraction, confidence scores, and `ScreenContext` conversion.
+4. **Scenario 4:** Context selection based on relevance and recency scoring (with stale eviction).
 5. **Scenario 5:** Token-budget enforcement with strict bounds checking.
-6. **Scenario 6:** Successful mock LLM response with grounded academic citations.
-7. **Scenario 7:** Timeout and retry handling with automatic recovery on retry.
+6. **Scenario 6:** End-to-end Week 2 pipeline (`capture -> OCR -> context -> prompt -> mock LLM -> validation`).
+7. **Scenario 7:** Timeout deadline enforcement and exponential retry recovery.
 8. **Scenario 8:** Malformed output handling with safe error fallback without crashing.
 
 ---
@@ -247,6 +255,8 @@ py demo.py
 
 ## 10. Known Limitations
 
-1. **Deterministic Mock Inference:** LLM responses are generated using deterministic mock logic based on token overlaps and curated academic fixtures. Pluggable `LLMClientAdapter` interface is ready for live models when API keys and network permissions are configured.
+1. **Deterministic Mock Inference:** LLM responses are generated using deterministic mock logic based on token overlaps and curated academic fixtures. The pluggable `LLMClientAdapter` interface is ready for live models when API keys and network permissions are explicitly configured.
 2. **Synthetic Frames Only:** Desktop capturing is mocked using synthetic frame payloads to ensure 100% privacy compliance and prevent unintended capture of student PII.
-3. **Token Approximation:** Uses standard character-based heuristic (`ceil(chars / 4.0)`). When integrating real models (e.g., Gemini or OpenAI), a BPE tokenizer (e.g. `tiktoken`) may be substituted.
+3. **Token Approximation:** Uses a character-based heuristic (`ceil(chars / approx_chars_per_token)`). When integrating real models, a provider-specific tokenizer (e.g., BPE) may be substituted.
+4. **Cooperative Daemon-Thread Timeout:** `_run_with_timeout()` enforces real wall-clock deadlines cross-platform without blocking the caller, but pure Python cannot forcibly terminate a hung daemon thread; a real HTTP provider adapter should also pass network-level socket/read timeouts.
+5. **Single-Request Consent Scope in Pipeline:** When `ContextReasoningPipeline.process(..., capture_consent=True)` sets consent on its adapter, consent remains enabled on that adapter instance until explicitly revoked via `adapter.set_consent(False)`.

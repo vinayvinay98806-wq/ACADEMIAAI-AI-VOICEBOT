@@ -278,6 +278,54 @@ class TestCaptureAdapter(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.adapter.register_scenario("s1", "Win", "content", frame_id="  ")
 
+    def test_consent_grant_capture_and_revocation(self):
+        """Granting consent enables capture; revoking immediately blocks subsequent captures."""
+        self.adapter.set_consent(True)
+        first = self.adapter.capture(current_time_override=100.0)
+        self.assertTrue(first.synthetic)
+
+        # Revoke consent
+        self.adapter.set_consent(False)
+        self.assertFalse(self.adapter.config.consent_granted)
+        with self.assertRaises(CaptureConsentError):
+            self.adapter.capture(current_time_override=200.0)
+
+    def test_sampling_and_payload_size_exact_boundaries(self):
+        """Exact sampling interval and exact max_size_bytes pass; 1-unit violations fail."""
+        self.adapter.set_consent(True)
+        self.adapter.capture(current_time_override=500.0)
+
+        # Just under sampling interval (0.999s < 1.0s) fails
+        with self.assertRaises(SamplingRateExceededError):
+            self.adapter.capture(current_time_override=500.999)
+
+        # Exact sampling interval (1.0s == 1.0s) passes
+        self.adapter.capture(current_time_override=501.0)
+
+        validator = CaptureValidator()
+        exact_bytes = CapturedFrame(
+            frame_id="F-EXACT-BYTES",
+            timestamp="2026-01-01T00:00:00Z",
+            width=1920,
+            height=1080,
+            format="png",
+            data=b"A" * self.config.max_size_bytes,
+            synthetic=True,
+        )
+        validator.validate_frame(exact_bytes, self.config)
+
+        over_by_one = CapturedFrame(
+            frame_id="F-OVER-ONE",
+            timestamp="2026-01-01T00:00:00Z",
+            width=1920,
+            height=1080,
+            format="png",
+            data=b"A" * (self.config.max_size_bytes + 1),
+            synthetic=True,
+        )
+        with self.assertRaises(CaptureValidationError):
+            validator.validate_frame(over_by_one, self.config)
+
 
 if __name__ == "__main__":
     unittest.main()

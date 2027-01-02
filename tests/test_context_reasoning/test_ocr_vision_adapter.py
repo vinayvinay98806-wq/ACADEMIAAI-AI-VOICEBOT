@@ -133,6 +133,79 @@ class TestOCRVisionAdapter(unittest.TestCase):
         self.assertTrue(sc.capture_enabled)
         self.assertTrue(sc.synthetic)
 
+    def test_invalid_ocr_confidence_rejected(self):
+        """OCRResult and MockOCRVisionAdapter reject out-of-range, bool, string, and non-finite confidence."""
+        for bad_conf in (-0.01, 1.01, float("nan"), float("inf"), float("-inf")):
+            with self.subTest(bad_conf=bad_conf):
+                with self.assertRaises(ValueError):
+                    OCRResult(frame_id="F1", extracted_text="ok", confidence_score=bad_conf)
+                with self.assertRaises(ValueError):
+                    MockOCRVisionAdapter(default_confidence=bad_conf)
+
+        for bad_type in (True, False, "0.9", None):
+            with self.subTest(bad_type=bad_type):
+                with self.assertRaises(TypeError):
+                    OCRResult(frame_id="F1", extracted_text="ok", confidence_score=bad_type)  # type: ignore[arg-type]
+                with self.assertRaises(TypeError):
+                    MockOCRVisionAdapter(default_confidence=bad_type)  # type: ignore[arg-type]
+
+    def test_malformed_ocr_result_fields_and_from_dict_rejected(self):
+        """OCRResult validates all field types and rejects unsafe from_dict coercions."""
+        with self.assertRaises(ValueError):
+            OCRResult(frame_id="  ", extracted_text="ok", confidence_score=0.9)
+        with self.assertRaises(TypeError):
+            OCRResult(frame_id="F1", extracted_text=123, confidence_score=0.9)  # type: ignore[arg-type]
+        with self.assertRaises(TypeError):
+            OCRResult(frame_id="F1", extracted_text="ok", confidence_score=0.9, lines="abc")  # type: ignore[arg-type]
+        with self.assertRaises(ValueError):
+            OCRResult(frame_id="F1", extracted_text="ok", confidence_score=0.9, detected_language=" ")
+        with self.assertRaises(ValueError):
+            OCRResult(frame_id="F1", extracted_text="ok", confidence_score=0.9, timestamp="2026-01-01T00:00:00")
+        with self.assertRaises(TypeError):
+            OCRResult(frame_id="F1", extracted_text="ok", confidence_score=0.9, metadata="bad")  # type: ignore[arg-type]
+
+        for bad_dict in (
+            "not-a-dict",
+            {"frame_id": "F1", "extracted_text": "ok", "confidence_score": True},
+            {"frame_id": "F1", "extracted_text": "ok", "lines": "not-a-list"},
+            {"frame_id": "F1", "extracted_text": "ok", "metadata": []},
+            {"frame_id": "F1", "extracted_text": "ok", "timestamp": 12345},
+        ):
+            with self.subTest(bad_dict=bad_dict):
+                with self.assertRaises(TypeError):
+                    OCRResult.from_dict(bad_dict)  # type: ignore[arg-type]
+
+        # to_screen_context rejects non-bool capture_enabled and preserves metadata.synthetic
+        res = OCRResult(
+            frame_id="F1",
+            extracted_text="ok",
+            confidence_score=0.9,
+            metadata={"synthetic": False},
+        )
+        with self.assertRaises(TypeError):
+            res.to_screen_context(capture_enabled="false")  # type: ignore[arg-type]
+        sc = res.to_screen_context(capture_enabled=False)
+        self.assertFalse(sc.synthetic)
+        self.assertFalse(sc.capture_enabled)
+
+    def test_malformed_frame_metadata_rejected_by_adapter(self):
+        """Non-str frame_id and invalid frame timestamp raise InvalidFrameError."""
+        bad_id = CapturedFrame(
+            frame_id=123,  # type: ignore[arg-type]
+            timestamp="2026-01-01T12:00:00Z",
+            width=640, height=480, format="rgb_synthetic", data="text", synthetic=True,
+        )
+        with self.assertRaises(InvalidFrameError):
+            self.adapter.extract_text(bad_id)
+
+        bad_ts = CapturedFrame(
+            frame_id="F-BAD-TS",
+            timestamp="not-a-timestamp",
+            width=640, height=480, format="rgb_synthetic", data="text", synthetic=True,
+        )
+        with self.assertRaises(InvalidFrameError):
+            self.adapter.extract_text(bad_ts)
+
 
 if __name__ == "__main__":
     unittest.main()

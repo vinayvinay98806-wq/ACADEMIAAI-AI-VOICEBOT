@@ -1,4 +1,4 @@
-﻿"""
+"""
 AcademiaAI AI Voice Co-Pilot - Worker 3 (Context & Reasoning)
 Week 2 Complete Demonstration.
 
@@ -77,9 +77,9 @@ def run_demonstration():
         print(f"[SAFETY VERIFIED] Capture blocked as expected: {cce}")
 
     # ======================================================================
-    # SCENARIO 2: Explicitly enabled synthetic capture
+    # SCENARIO 2: Explicitly enabled synthetic capture & consent revocation
     # ======================================================================
-    print_banner("SCENARIO 2: Explicitly Enabled Synthetic Capture")
+    print_banner("SCENARIO 2: Explicitly Enabled Synthetic Capture & Revocation")
     print("[ACTION] Granting explicit user consent (adapter.set_consent(True))...")
     adapter.set_consent(True)
     frame = adapter.capture(scenario="binary_search_tree")
@@ -90,6 +90,14 @@ def run_demonstration():
     print(f"[OUTPUT] Synthetic     : {frame.synthetic}")
     print(f"[OUTPUT] Payload Size  : {frame.size_bytes} bytes")
     print(f"[OUTPUT] Content Sample: {repr(frame.data[:60])}...")
+
+    print("[ACTION] Revoking user consent (adapter.set_consent(False))...")
+    adapter.set_consent(False)
+    try:
+        adapter.capture(scenario="binary_search_tree")
+        print("[ERROR] Capture unexpectedly succeeded after consent revocation!")
+    except CaptureConsentError as cce:
+        print(f"[SAFETY VERIFIED] Capture blocked after revocation: {cce}")
 
     # ======================================================================
     # SCENARIO 3: OCR/Vision mock processing
@@ -213,9 +221,9 @@ def run_demonstration():
     print("[SAFETY VERIFIED] Context strictly contained within configured token budget.")
 
     # ======================================================================
-    # SCENARIO 6: Successful mock LLM response
+    # SCENARIO 6: End-to-end Week 2 pipeline with synthetic capture & mock LLM
     # ======================================================================
-    print_banner("SCENARIO 6: Successful Mock LLM Response")
+    print_banner("SCENARIO 6: End-to-End Week 2 Pipeline (Capture -> OCR -> Context -> LLM)")
     pipeline = ContextReasoningPipeline()
     req6 = ReasoningRequest(
         request_id="REQ-DEMO-006",
@@ -225,7 +233,11 @@ def run_demonstration():
         context_items=[context_items[0]],
     )
 
-    result6 = pipeline.process(req6, capture_consent=False)
+    result6 = pipeline.process(
+        req6,
+        capture_consent=True,
+        capture_scenario="binary_search_tree",
+    )
     print(f"[INPUT] Request ID     : {req6.request_id}")
     print(f"[INPUT] User Query     : \"{req6.user_query}\"")
     print(f"[OUTPUT] Status        : {result6.status}")
@@ -236,10 +248,10 @@ def run_demonstration():
     print(f"         \"{result6.response_text}\"")
 
     # ======================================================================
-    # SCENARIO 7: Timeout and retry handling
+    # SCENARIO 7: Timeout deadline enforcement & exponential retry recovery
     # ======================================================================
-    print_banner("SCENARIO 7: Timeout and Retry Handling")
-    print("[INFO] Simulating transient network/model timeout on attempt 1...")
+    print_banner("SCENARIO 7: Timeout Enforcement and Retry Handling")
+    print("[INFO] Simulating transient timeout on attempt 1 (exponential backoff)...")
     retry_llm = MockLLMClient(
         config=LLMConfig(timeout_seconds=0.5, max_retries=2, retry_backoff_seconds=0.01),
         simulated_timeout_count=1,  # Fails once, succeeds on retry attempt 2

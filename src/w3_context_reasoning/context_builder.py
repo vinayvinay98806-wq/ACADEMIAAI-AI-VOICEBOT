@@ -50,18 +50,71 @@ class ContextBuilderConfig:
     stale_context_threshold_seconds: float = 7200.0  # 2 hours (stale data discarded)
     approx_chars_per_token: float = 4.0
 
+    def __post_init__(self) -> None:
+        self.validate()
+
+    def validate(self) -> None:
+        """Validates all configuration types and numeric bounds."""
+        for int_field in ("max_token_budget", "max_context_entries"):
+            val = getattr(self, int_field)
+            if isinstance(val, bool) or not isinstance(val, int) or val < 0:
+                raise ValueError(
+                    f"ContextBuilderConfig '{int_field}' must be a non-negative int (not bool), got {val!r}."
+                )
+
+        for pos_field in ("recency_threshold_seconds", "approx_chars_per_token"):
+            val = getattr(self, pos_field)
+            if isinstance(val, bool) or not isinstance(val, (int, float)) or not math.isfinite(val) or val <= 0.0:
+                raise ValueError(
+                    f"ContextBuilderConfig '{pos_field}' must be a finite positive number (not bool), got {val!r}."
+                )
+
+        stale = self.stale_context_threshold_seconds
+        if isinstance(stale, bool) or not isinstance(stale, (int, float)) or not math.isfinite(stale) or stale < 0.0:
+            raise ValueError(
+                "ContextBuilderConfig 'stale_context_threshold_seconds' must be a finite non-negative number "
+                f"(not bool), got {stale!r}."
+            )
+
+        rel = self.relevance_threshold
+        if (
+            isinstance(rel, bool)
+            or not isinstance(rel, (int, float))
+            or not math.isfinite(rel)
+            or not (0.0 <= rel <= 1.0)
+        ):
+            raise ValueError(
+                "ContextBuilderConfig 'relevance_threshold' must be a finite number in [0.0, 1.0] "
+                f"(not bool), got {rel!r}."
+            )
+
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> ContextBuilderConfig:
+        if not isinstance(data, dict):
+            raise TypeError(f"ContextBuilderConfig data must be a dict, got {type(data).__name__}.")
+
+        def _req_int(name: str, default: int) -> int:
+            raw = data[name] if name in data else default
+            if isinstance(raw, bool) or not isinstance(raw, int):
+                raise ValueError(f"ContextBuilderConfig '{name}' must be an int (not bool), got {raw!r}.")
+            return raw
+
+        def _req_float(name: str, default: float) -> float:
+            raw = data[name] if name in data else default
+            if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+                raise ValueError(f"ContextBuilderConfig '{name}' must be numeric (not bool), got {raw!r}.")
+            return float(raw)
+
         return cls(
-            max_token_budget=int(data.get("max_token_budget", 1500)),
-            max_context_entries=int(data.get("max_context_entries", 10)),
-            recency_threshold_seconds=float(data.get("recency_threshold_seconds", 3600.0)),
-            relevance_threshold=float(data.get("relevance_threshold", 0.20)),
-            stale_context_threshold_seconds=float(data.get("stale_context_threshold_seconds", 7200.0)),
-            approx_chars_per_token=float(data.get("approx_chars_per_token", 4.0)),
+            max_token_budget=_req_int("max_token_budget", 1500),
+            max_context_entries=_req_int("max_context_entries", 10),
+            recency_threshold_seconds=_req_float("recency_threshold_seconds", 3600.0),
+            relevance_threshold=_req_float("relevance_threshold", 0.20),
+            stale_context_threshold_seconds=_req_float("stale_context_threshold_seconds", 7200.0),
+            approx_chars_per_token=_req_float("approx_chars_per_token", 4.0),
         )
 
 
@@ -94,7 +147,12 @@ class ContextBuilder:
     """
 
     def __init__(self, config: Optional[ContextBuilderConfig] = None):
-        self.config = config or ContextBuilderConfig()
+        self.config = config if config is not None else ContextBuilderConfig()
+        if not isinstance(self.config, ContextBuilderConfig):
+            raise TypeError(
+                f"config must be a ContextBuilderConfig instance, got {type(self.config).__name__}."
+            )
+        self.config.validate()
 
     def approximate_tokens(self, text: str) -> int:
         """
@@ -103,39 +161,53 @@ class ContextBuilder:
         """
         if not text:
             return 0
+        self.config.validate()
         return max(1, math.ceil(len(text) / self.config.approx_chars_per_token))
 
+    @staticmethod
+    def _normalize_utc(dt: datetime) -> datetime:
+        """Normalizes a datetime to UTC-aware form."""
+        if dt.tzinfo is None:
+            return dt.replace(tzinfo=timezone.utc)
+        return dt.astimezone(timezone.utc)
+
     def _parse_timestamp(self, ts_str: Optional[str]) -> Optional[datetime]:
-        """Safely parses ISO timestamp strings to UTC datetime."""
-        if not ts_str:
+        """Safely parses full ISO-8601 datetime strings to UTC-aware datetime."""
+        if not isinstance(ts_str, str) or not ts_str.strip():
+            return None
+        if "T" not in ts_str and "t" not in ts_str and " " not in ts_str:
             return None
         try:
-            # Handle Z or timezone offset
-            clean_ts = ts_str.replace("Z", "+00:00")
+            clean_ts = ts_str[:-1] + "+00:00" if ts_str.endswith(("Z", "z")) else ts_str
             dt = datetime.fromisoformat(clean_ts)
-            if dt.tzinfo is None:
-                dt = dt.replace(tzinfo=timezone.utc)
-            return dt
+            return self._normalize_utc(dt)
         except (ValueError, TypeError):
             return None
 
     def is_stale(self, timestamp_str: Optional[str], current_time: datetime) -> bool:
-        """Determines whether a timestamp exceeds stale context threshold."""
+        """
+        Determines whether a timestamp strictly exceeds stale_context_threshold_seconds.
+        Missing/invalid and future timestamps are not marked stale.
+        """
         dt = self._parse_timestamp(timestamp_str)
         if dt is None:
-            return False  # If no timestamp, don't drop as stale
-        elapsed = (current_time - dt).total_seconds()
+            return False  # If no valid timestamp, don't drop as stale
+        now = self._normalize_utc(current_time)
+        elapsed = (now - dt).total_seconds()
         return elapsed > self.config.stale_context_threshold_seconds
 
     def compute_recency_score(self, timestamp_str: Optional[str], current_time: datetime) -> float:
         """
         Computes normalized recency score between 0.0 and 1.0.
-        Brand new = 1.0, recency_threshold_seconds old = 0.0.
+        Brand new (or future, clamped to 0 elapsed) = 1.0,
+        recency_threshold_seconds old or older = 0.0.
+        Missing/invalid timestamps return neutral default 0.5.
         """
         dt = self._parse_timestamp(timestamp_str)
         if dt is None:
-            return 0.5  # Neutral default for timeless items
-        elapsed = max(0.0, (current_time - dt).total_seconds())
+            return 0.5  # Neutral default for timeless/invalid items
+        now = self._normalize_utc(current_time)
+        elapsed = max(0.0, (now - dt).total_seconds())
         if elapsed >= self.config.recency_threshold_seconds:
             return 0.0
         return round(1.0 - (elapsed / self.config.recency_threshold_seconds), 4)
@@ -144,9 +216,10 @@ class ContextBuilder:
         """
         Computes relevance score using token intersection overlap.
         """
+        clamped_base = min(1.0, max(0.0, float(base_score)))
         q_tokens = tokenize_text(query)
         if not q_tokens:
-            return base_score
+            return clamped_base
 
         t_tokens = tokenize_text(text)
         if not t_tokens:
@@ -156,7 +229,7 @@ class ContextBuilder:
         overlap_score = overlap / len(q_tokens)
 
         # Blend token overlap with base score
-        final_score = (0.7 * overlap_score) + (0.3 * base_score)
+        final_score = (0.7 * overlap_score) + (0.3 * clamped_base)
         return min(1.0, max(0.0, round(final_score, 4)))
 
     def deduplicate_context_items(self, items: List[ContextItem]) -> Tuple[List[ContextItem], int]:
@@ -206,7 +279,12 @@ class ContextBuilder:
         """
         Builds a bounded, ranked context respecting token budget and recency/relevance thresholds.
         """
-        now = current_time or get_current_time()
+        self.config.validate()
+        if not isinstance(user_query, str):
+            raise TypeError(f"user_query must be a str, got {type(user_query).__name__}.")
+        if current_time is not None and not isinstance(current_time, datetime):
+            raise TypeError(f"current_time must be a datetime or None, got {type(current_time).__name__}.")
+        now = self._normalize_utc(current_time or get_current_time())
         items_in = list(context_items or [])
         sources_in = list(source_references or [])
         audit: List[str] = []
@@ -216,9 +294,19 @@ class ContextBuilder:
             f"ContextBuilder starting with {len(items_in)} context item(s) and {len(sources_in)} source reference(s)."
         )
 
-        # 1. Filter stale context items
+        # 1. Filter stale context items and audit missing/invalid/future timestamps
         fresh_items: List[ContextItem] = []
         for item in items_in:
+            parsed_dt = self._parse_timestamp(item.timestamp)
+            if parsed_dt is None:
+                audit.append(
+                    f"Item '{item.item_id}' has missing or invalid timestamp ({item.timestamp!r}); using neutral recency."
+                )
+            elif parsed_dt > now:
+                audit.append(
+                    f"Item '{item.item_id}' has future timestamp ({item.timestamp}); clamped to current time for recency."
+                )
+
             if self.is_stale(item.timestamp, now):
                 total_dropped += 1
                 audit.append(f"Filtered stale item '{item.item_id}' (timestamp: {item.timestamp}).")
@@ -249,8 +337,8 @@ class ContextBuilder:
                     f"Dropped source '{ref.source_id}' due to low relevance ({rel:.2f} < {self.config.relevance_threshold})."
                 )
 
-        # Rank sources by relevance score descending
-        scored_sources.sort(key=lambda x: x[0], reverse=True)
+        # Deterministic ranking: relevance descending, then source_id ascending
+        scored_sources.sort(key=lambda x: (-x[0], x[1].source_id))
 
         # 4. Score and rank context items (blending relevance + recency)
         scored_items: List[Tuple[float, ContextItem]] = []
@@ -268,8 +356,8 @@ class ContextBuilder:
                     f"Dropped item '{item.item_id}' due to low score ({combined_score:.2f} < {self.config.relevance_threshold})."
                 )
 
-        # Rank context items by combined score descending
-        scored_items.sort(key=lambda x: x[0], reverse=True)
+        # Deterministic ranking: combined score descending, then item_id ascending
+        scored_items.sort(key=lambda x: (-x[0], x[1].item_id))
 
         # 5. Token budget allocation
         remaining_budget = self.config.max_token_budget
@@ -287,6 +375,7 @@ class ContextBuilder:
                 used_tokens += screen_tokens
                 audit.append(f"Included screen context ({screen_tokens} tokens).")
             else:
+                total_dropped += 1
                 audit.append(f"Screen context ({screen_tokens} tokens) exceeded token budget.")
 
         # Allocate to source references first (critical academic grounding)

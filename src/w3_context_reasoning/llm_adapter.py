@@ -9,15 +9,72 @@ Defaults to 100% offline MockLLMClient requiring zero API keys or external netwo
 from __future__ import annotations
 
 import json
+import math
+import threading
 import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field, asdict
-from datetime import datetime, timezone
-from typing import Any, Dict, List, Optional
+from typing import Any, Callable, Dict, List, Optional, TypeVar
 from .schemas import ReasoningRequest, ReasoningResult, SourceReference, ScreenContext, ContextItem
 from .validation import validate_result, InvalidResultError, GroundingError
 from .prompts.manager import RenderedPrompt
 from .clock import get_current_timestamp, is_time_frozen
+
+_T = TypeVar("_T")
+
+
+def _validate_positive_float(value: Any, field_name: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value <= 0.0:
+        raise ValueError(
+            f"Field '{field_name}' must be a finite positive number (not bool), got {value!r}."
+        )
+    return float(value)
+
+
+def _validate_non_negative_float(value: Any, field_name: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value) or value < 0.0:
+        raise ValueError(
+            f"Field '{field_name}' must be a finite non-negative number (not bool), got {value!r}."
+        )
+    return float(value)
+
+
+def _validate_non_negative_int(value: Any, field_name: str) -> int:
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise ValueError(
+            f"Field '{field_name}' must be a non-negative int (not bool), got {value!r}."
+        )
+    return value
+
+
+def _run_with_timeout(func: Callable[[], _T], timeout_seconds: float) -> _T:
+    """
+    Executes func in a daemon thread and enforces a real wall-clock timeout deadline.
+    Cross-platform (Windows/Linux/macOS); never blocks on a hung worker thread.
+    """
+    result_box: List[_T] = []
+    error_box: List[BaseException] = []
+    done = threading.Event()
+
+    def _target() -> None:
+        try:
+            result_box.append(func())
+        except BaseException as exc:
+            error_box.append(exc)
+        finally:
+            done.set()
+
+    worker = threading.Thread(target=_target, daemon=True)
+    worker.start()
+
+    if not done.wait(timeout=timeout_seconds):
+        raise LLMTimeoutError(
+            f"LLM execution exceeded timeout deadline of {timeout_seconds:.3f}s."
+        )
+
+    if error_box:
+        raise error_box[0]
+    return result_box[0]
 
 
 class LLMClientError(Exception):
@@ -57,18 +114,60 @@ class LLMConfig:
     temperature: float = 0.0
     mock_mode: bool = True
 
+    def __post_init__(self) -> None:
+        self.validate()
+
+    def validate(self) -> None:
+        """Validates LLM configuration types and bounds."""
+        if not isinstance(self.model_name, str) or not self.model_name.strip():
+            raise ValueError(f"LLMConfig 'model_name' must be a non-empty string, got {self.model_name!r}.")
+        _validate_positive_float(self.timeout_seconds, "timeout_seconds")
+        _validate_non_negative_int(self.max_retries, "max_retries")
+        _validate_non_negative_float(self.retry_backoff_seconds, "retry_backoff_seconds")
+        temp = _validate_non_negative_float(self.temperature, "temperature")
+        if temp > 2.0:
+            raise ValueError(f"LLMConfig 'temperature' ({temp}) must be between 0.0 and 2.0.")
+        if not isinstance(self.mock_mode, bool):
+            raise ValueError(
+                f"LLMConfig 'mock_mode' must be a bool, got {type(self.mock_mode).__name__}."
+            )
+
     def to_dict(self) -> Dict[str, Any]:
         return asdict(self)
 
     @classmethod
     def from_dict(cls, data: Dict[str, Any]) -> LLMConfig:
+        if not isinstance(data, dict):
+            raise TypeError(f"LLMConfig data must be a dict, got {type(data).__name__}.")
+
+        model_name = data["model_name"] if "model_name" in data else "mock-academic-llm-v1"
+        timeout_seconds = _validate_positive_float(
+            data["timeout_seconds"] if "timeout_seconds" in data else 2.0,
+            "timeout_seconds",
+        )
+        max_retries = _validate_non_negative_int(
+            data["max_retries"] if "max_retries" in data else 2,
+            "max_retries",
+        )
+        retry_backoff_seconds = _validate_non_negative_float(
+            data["retry_backoff_seconds"] if "retry_backoff_seconds" in data else 0.02,
+            "retry_backoff_seconds",
+        )
+        temperature = _validate_non_negative_float(
+            data["temperature"] if "temperature" in data else 0.0,
+            "temperature",
+        )
+        mock_mode = data["mock_mode"] if "mock_mode" in data else True
+        if not isinstance(mock_mode, bool):
+            raise ValueError(f"LLMConfig 'mock_mode' must be a bool, got {type(mock_mode).__name__}.")
+
         return cls(
-            model_name=data.get("model_name", "mock-academic-llm-v1"),
-            timeout_seconds=float(data.get("timeout_seconds", 2.0)),
-            max_retries=int(data.get("max_retries", 2)),
-            retry_backoff_seconds=float(data.get("retry_backoff_seconds", 0.02)),
-            temperature=float(data.get("temperature", 0.0)),
-            mock_mode=bool(data.get("mock_mode", True)),
+            model_name=model_name,
+            timeout_seconds=timeout_seconds,
+            max_retries=max_retries,
+            retry_backoff_seconds=retry_backoff_seconds,
+            temperature=temperature,
+            mock_mode=mock_mode,
         )
 
 
@@ -87,6 +186,10 @@ class LLMRequest:
     context_items: List[ContextItem] = field(default_factory=list)
     parameters: Dict[str, Any] = field(default_factory=dict)
     timeout_seconds: Optional[float] = None
+
+    def __post_init__(self) -> None:
+        if self.timeout_seconds is not None:
+            _validate_positive_float(self.timeout_seconds, "timeout_seconds")
 
     @classmethod
     def from_reasoning_request(
@@ -140,7 +243,10 @@ class LLMClientAdapter(ABC):
     """
 
     def __init__(self, config: Optional[LLMConfig] = None):
-        self.config = config or LLMConfig()
+        self.config = config if config is not None else LLMConfig()
+        if not isinstance(self.config, LLMConfig):
+            raise TypeError(f"config must be an LLMConfig instance, got {type(self.config).__name__}.")
+        self.config.validate()
 
     @abstractmethod
     def generate(self, request: LLMRequest) -> LLMResponse:
@@ -172,21 +278,41 @@ class MockLLMClient(LLMClientAdapter):
         force_ungrounded_source: bool = False,
         simulated_timeout_count: int = 0,
         simulated_malformed_count: int = 0,
+        simulated_latency_seconds: float = 0.0,
     ):
         super().__init__(config=config)
+        for flag_name, flag_val in (
+            ("force_timeout", force_timeout),
+            ("force_malformed_json", force_malformed_json),
+            ("force_missing_fields", force_missing_fields),
+            ("force_invalid_status", force_invalid_status),
+            ("force_ungrounded_source", force_ungrounded_source),
+        ):
+            if not isinstance(flag_val, bool):
+                raise ValueError(f"'{flag_name}' must be a bool, got {type(flag_val).__name__}.")
         self.force_timeout = force_timeout
         self.force_malformed_json = force_malformed_json
         self.force_missing_fields = force_missing_fields
         self.force_invalid_status = force_invalid_status
         self.force_ungrounded_source = force_ungrounded_source
-        self.simulated_timeout_count = simulated_timeout_count
-        self.simulated_malformed_count = simulated_malformed_count
+        self.simulated_timeout_count = _validate_non_negative_int(
+            simulated_timeout_count, "simulated_timeout_count"
+        )
+        self.simulated_malformed_count = _validate_non_negative_int(
+            simulated_malformed_count, "simulated_malformed_count"
+        )
+        self.simulated_latency_seconds = _validate_non_negative_float(
+            simulated_latency_seconds, "simulated_latency_seconds"
+        )
         self._total_calls_received: int = 0
 
     def _simulate_raw_generation(self, request: LLMRequest, attempt: int) -> str:
         """
         Simulates raw model string generation (JSON payload formatted as LLM text).
         """
+        if self.simulated_latency_seconds > 0:
+            time.sleep(self.simulated_latency_seconds)
+
         # 1. Simulate timeout triggers
         if self.force_timeout:
             raise LLMTimeoutError(f"Simulated request timeout after {self.config.timeout_seconds:.2f}s.")
@@ -312,20 +438,38 @@ class MockLLMClient(LLMClientAdapter):
 
     def generate(self, request: LLMRequest) -> LLMResponse:
         """
-        Executes request with timeout handling and configurable retries.
+        Executes request with real wall-clock timeout enforcement and transient-only retries.
+
+        Retries transient failures (LLMTimeoutError, LLMMalformedResponseError) with
+        exponential backoff. Fails fast without retrying on non-transient contract or
+        grounding validation errors (LLMValidationError).
         """
+        if not isinstance(request, LLMRequest):
+            raise TypeError(f"request must be an LLMRequest instance, got {type(request).__name__}.")
+        self.config.validate()
+        effective_timeout = (
+            _validate_positive_float(request.timeout_seconds, "timeout_seconds")
+            if request.timeout_seconds is not None
+            else self.config.timeout_seconds
+        )
+
         self._total_calls_received += 1
         max_attempts = self.config.max_retries + 1
         last_error: Optional[Exception] = None
         attempt = 0
 
-        start_time = time.time()
+        start_time = time.monotonic()
 
         while attempt < max_attempts:
             attempt += 1
             try:
-                raw_json = self._simulate_raw_generation(request, attempt=attempt)
-                elapsed = time.time() - start_time
+                raw_json = _run_with_timeout(
+                    lambda current_attempt=attempt: self._simulate_raw_generation(
+                        request, attempt=current_attempt
+                    ),
+                    timeout_seconds=effective_timeout,
+                )
+                elapsed = time.monotonic() - start_time
 
                 # Parse JSON
                 try:
@@ -339,10 +483,7 @@ class MockLLMClient(LLMClientAdapter):
                 if not isinstance(data, dict):
                     raise LLMMalformedResponseError("LLM output must be a valid JSON dictionary object.")
 
-                # Construct and validate ReasoningResult
-                reasoning_result = ReasoningResult.from_dict(data)
-
-                # Convert LLMRequest back to a ReasoningRequest stub for grounding check
+                # Construct and validate ReasoningResult (fail fast on non-transient contract errors)
                 request_stub = ReasoningRequest(
                     request_id=request.request_id,
                     session_id=request.session_id,
@@ -351,11 +492,13 @@ class MockLLMClient(LLMClientAdapter):
                     source_references=request.source_references,
                     context_items=request.context_items,
                     prompt_version=request.prompt_version,
+                    parameters=request.parameters,
                 )
 
                 try:
+                    reasoning_result = ReasoningResult.from_dict(data)
                     validate_result(reasoning_result, original_request=request_stub)
-                except (InvalidResultError, GroundingError) as ve:
+                except (InvalidResultError, GroundingError, TypeError, ValueError) as ve:
                     raise LLMValidationError(f"LLM output failed contract validation: {ve}")
 
                 return LLMResponse(
@@ -368,24 +511,26 @@ class MockLLMClient(LLMClientAdapter):
                     success=True,
                 )
 
-            except (LLMTimeoutError, LLMMalformedResponseError, LLMValidationError) as err:
+            except LLMValidationError:
+                # Non-transient contract/grounding failure: do not retry
+                raise
+
+            except (LLMTimeoutError, LLMMalformedResponseError) as err:
                 last_error = err
                 if attempt < max_attempts:
-                    if self.config.retry_backoff_seconds > 0:
-                        time.sleep(self.config.retry_backoff_seconds)
+                    backoff = self.config.retry_backoff_seconds * (2 ** (attempt - 1))
+                    if backoff > 0:
+                        time.sleep(backoff)
                     continue
                 else:
                     break
 
-        elapsed = time.time() - start_time
         err_msg = f"LLM generation failed after {attempt} attempt(s): {last_error}"
 
         if isinstance(last_error, LLMTimeoutError):
             raise LLMTimeoutError(err_msg)
         elif isinstance(last_error, LLMMalformedResponseError):
             raise LLMMalformedResponseError(err_msg)
-        elif isinstance(last_error, LLMValidationError):
-            raise LLMValidationError(err_msg)
         else:
             raise MaxRetriesExceededError(err_msg)
 
