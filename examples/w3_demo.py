@@ -18,6 +18,7 @@ Demonstrates all 8 required scenarios:
 from __future__ import annotations
 
 import json
+import logging
 import time
 from datetime import datetime, timezone, timedelta
 
@@ -430,8 +431,95 @@ def run_demonstration():
         f"-> approved={approved.status} (executed={approved.executed})"
     )
 
+    # ======================================================================
+    # WEEK 4 SCENARIOS (D22-D30): Release Hardening
+    # ======================================================================
+    print_banner("WEEK 4 (D22-D30): Redaction, Logs, Consent, Latency & Golden Set")
+
+    # W4-1: Sensitive email/token/password redaction before prompt construction
+    priv_req = ReasoningRequest(
+        request_id="REQ-W4-PRIV",
+        session_id="SESS-DEMO-WEEK4",
+        user_query="Explain binary search tree complexity for student@example.edu",
+        screen_context=ScreenContext(
+            capture_enabled=False,
+            frame_id="SYNTH-W4-PRIV",
+            ocr_extracted_text=(
+                "BST average lookup is O(log n).\n"
+                "Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9\n"
+                "password=demoOnlySyntheticPass1\n"
+            ),
+            synthetic=True,
+        ),
+        source_references=[obs_ref],
+    )
+    redacted_prompt = prompt_mgr.render_prompt(priv_req)
+    print(
+        "[W4-1] Prompt redaction     : "
+        f"email_masked={'student@example.edu' not in redacted_prompt.full_prompt}, "
+        f"token_masked={'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9' not in redacted_prompt.full_prompt}, "
+        f"password_masked={'demoOnlySyntheticPass1' not in redacted_prompt.full_prompt}"
+    )
+
+    # W4-2: Metadata-only pipeline logging (no raw screen/OCR/query payloads)
+    captured_records = []
+
+    class _DemoLogHandler(logging.Handler):
+        def emit(self, record: logging.LogRecord) -> None:
+            captured_records.append(record.getMessage())
+
+    w3_logger = logging.getLogger("w3_context_reasoning.pipeline")
+    demo_handler = _DemoLogHandler()
+    prev_level = w3_logger.level
+    w3_logger.setLevel(logging.INFO)
+    w3_logger.addHandler(demo_handler)
+    try:
+        w4_pipeline = ContextReasoningPipeline()
+        w4_pipeline.process(priv_req, capture_consent=False)
+    finally:
+        w3_logger.removeHandler(demo_handler)
+        w3_logger.setLevel(prev_level)
+    print(f"[W4-2] Metadata-only logs   : {captured_records}")
+
+    # W4-3: Consent withdrawal clearing pending observations
+    w4_obs_capture = SyntheticCaptureAdapter(
+        config=CaptureConfig(consent_granted=False, sampling_interval_seconds=0.0)
+    )
+    w4_obs_pipeline = TrustworthyObservationPipeline(
+        config=ObservationPipelineConfig(max_age_seconds=300.0),
+        capture_adapter=w4_obs_capture,
+    )
+    w4_obs_pipeline.grant_consent()
+    w4_obs_pipeline.capture_and_observe(
+        source_reference=obs_ref,
+        session_id="SESS-DEMO-WEEK4",
+        scenario="binary_search_tree",
+        timestamp_override=w3_now.isoformat(),
+        current_time=w3_now,
+    )
+    w4_cleared = w4_obs_pipeline.withdraw_consent()
+    print(
+        f"[W4-3] Consent withdrawal   : cleared={w4_cleared}, "
+        f"pending={w4_obs_pipeline.pending_count}, "
+        f"capture_enabled={w4_obs_capture.config.consent_granted}"
+    )
+
+    # W4-4: Per-stage monotonic latency report (no payload data)
+    lat = w4_pipeline.last_latency_report.to_dict()
+    print(
+        f"[W4-4] Latency report (mock): total_ms={lat['total_ms']:.4f}, "
+        f"stages={[s['stage'] + '=' + s['status'] for s in lat['stages']]}"
+    )
+
+    # W4-5: Golden dataset execution reference
+    print(
+        "[W4-5] Golden dataset (15)  : "
+        "tests/test_context_reasoning/golden_dataset.json | "
+        "Run: py -m pytest tests/test_context_reasoning/test_golden_dataset.py -q"
+    )
+
     print_banner("DEMONSTRATION COMPLETED SUCCESSFULLY")
-    print("[SUMMARY] All Week 2 and Week 3 scenarios executed deterministically.")
+    print("[SUMMARY] All Week 2, Week 3, and Week 4 scenarios executed deterministically.")
     print("[SUMMARY] 0 external network calls made. 0 API keys required.")
     print("=" * 76 + "\n")
 

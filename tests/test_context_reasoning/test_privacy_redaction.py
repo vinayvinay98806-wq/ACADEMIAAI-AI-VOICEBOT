@@ -148,6 +148,51 @@ class TestPrivacyRedaction(unittest.TestCase):
         # Original dict untouched
         self.assertEqual(nested["email"], self.secrets["email"])
 
+    def test_malformed_provider_response_never_leaks_secret_in_fallback_or_logs(self):
+        from w3_context_reasoning.llm_adapter import LLMConfig, MockLLMClient
+
+        secret_marker = "SYNTHETIC_UNIQUE_SECRET_99887766"
+
+        class SecretMalformedLLM(MockLLMClient):
+            def _simulate_raw_generation(self, request, attempt):
+                return f"{{corrupt_json: '{secret_marker}' email=leak@example.edu"
+
+        pipeline = ContextReasoningPipeline(
+            llm_client=SecretMalformedLLM(
+                config=LLMConfig(max_retries=0, retry_backoff_seconds=0.0)
+            ),
+            safe_fallback_on_error=True,
+        )
+        req = ReasoningRequest(
+            request_id="REQ-MALFORMED-SEC-01",
+            session_id="SESS-SEC-01",
+            user_query="What is binary search tree lookup complexity?",
+            source_references=[
+                SourceReference(
+                    source_id="REF-BST-01",
+                    title="DSA BST",
+                    snippet="Binary search tree lookup is O(log n).",
+                )
+            ],
+        )
+
+        with self.assertLogs("w3_context_reasoning.pipeline", level=logging.INFO) as cm:
+            result = pipeline.process(req, capture_consent=False)
+
+        self.assertEqual(result.status, "error")
+        self.assertIn("error_type=LLMMalformedResponseError", result.response_text)
+        self.assertIn("request_id=REQ-MALFORMED-SEC-01", result.response_text)
+        self.assertNotIn(secret_marker, result.response_text)
+        self.assertNotIn("leak@example.edu", result.response_text)
+        self.assertNotIn("Raw payload", result.response_text)
+
+        joined_steps = "\n".join(result.reasoning_steps)
+        joined_logs = "\n".join(cm.output)
+        self.assertNotIn(secret_marker, joined_steps)
+        self.assertNotIn("leak@example.edu", joined_steps)
+        self.assertNotIn(secret_marker, joined_logs)
+        self.assertNotIn("leak@example.edu", joined_logs)
+
 
 if __name__ == "__main__":
     unittest.main()

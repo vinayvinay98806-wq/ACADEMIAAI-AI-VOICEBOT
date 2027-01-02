@@ -519,7 +519,8 @@ class MockLLMClient(LLMClientAdapter):
                     data = json.loads(raw_json)
                 except json.JSONDecodeError as jde:
                     raise LLMMalformedResponseError(
-                        f"LLM returned malformed JSON on attempt {attempt}: {jde}. Raw payload: '{raw_json[:100]}'"
+                        f"LLM returned malformed JSON on attempt {attempt} "
+                        f"(request_id={request.request_id}, error_type={type(jde).__name__})."
                     )
 
                 # Validate dictionary fields

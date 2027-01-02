@@ -74,7 +74,7 @@ from .llm_adapter import (
     LLMMalformedResponseError,
     LLMValidationError,
 )
-from .security import SecurityValidationError, redact_sensitive_text, validate_output_safety
+from .security import SecurityValidationError, validate_output_safety
 from .latency import LatencyRecorder, PipelineLatencyReport
 
 logger = logging.getLogger(__name__)
@@ -185,12 +185,15 @@ class ContextReasoningPipeline:
                     )
 
                 except Exception as cap_err:
-                    safe_err, _ = redact_sensitive_text(str(cap_err))
-                    audit.append(f"Capture/Vision step encountered error: {safe_err}")
+                    cap_err_type = type(cap_err).__name__
+                    audit.append(
+                        f"Capture/Vision step encountered error: error_type={cap_err_type}, "
+                        f"request_id={request.request_id}."
+                    )
                     logger.warning(
                         "w3_pipeline_capture_error request_id=%s error_type=%s",
                         request.request_id,
-                        type(cap_err).__name__,
+                        cap_err_type,
                     )
                     if not self.safe_fallback_on_error:
                         raise
@@ -265,12 +268,14 @@ class ContextReasoningPipeline:
                 return result
 
             except Exception as llm_err:
-                safe_err, _ = redact_sensitive_text(str(llm_err))
-                audit.append(f"LLM/Validation failure: {safe_err}")
+                error_type = type(llm_err).__name__
+                audit.append(
+                    f"LLM/Validation failure: error_type={error_type}, request_id={request.request_id}."
+                )
                 logger.warning(
                     "w3_pipeline_failure request_id=%s error_type=%s",
                     request.request_id,
-                    type(llm_err).__name__,
+                    error_type,
                 )
                 if not self.safe_fallback_on_error:
                     raise
@@ -284,19 +289,20 @@ class ContextReasoningPipeline:
                     ))
                 )
 
-                # Graceful fallback response when LLM or validation fails in safe mode
+                # Graceful fallback response with safe generic diagnostic (no raw payload)
                 fallback_result = ReasoningResult(
                     result_id=f"RES-{request.request_id.replace('REQ-', '')}",
                     request_id=request.request_id,
                     status="error",
                     response_text=(
-                        f"A system error occurred during reasoning processing: {safe_err}. "
+                        f"A system error occurred during reasoning processing "
+                        f"(error_type={error_type}, request_id={request.request_id}). "
                         "The request has been safely halted without crashing."
                     ),
                     grounded_sources=[],
                     confidence_score=0.0,
                     intent="general_qa",
-                    reasoning_steps=audit + [f"Fallback triggered due to error: {type(llm_err).__name__}"],
+                    reasoning_steps=audit + [f"Fallback triggered due to error: {error_type}"],
                     prompt_version=request.prompt_version,
                     created_at=fallback_ts,
                 )
